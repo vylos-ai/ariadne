@@ -119,3 +119,14 @@ def test_phase2_baseline_matches_committed_reference_metrics(tmp_path):
         assert report.edge_metrics.recall == committed[phase]["edges"]["recall"]
         assert report.edge_metrics.f1 == committed[phase]["edges"]["f1"]
         assert report.grounding == committed[phase]["grounding"]
+
+
+def test_phase2_baseline_collapses_the_gold_process_to_a_single_node(tmp_path):
+    # The gold graph has exactly one Process, described by more than one
+    # source. Its label is varied like any other non-Evidence node's, so
+    # resolution has to fuzzy-match it back down to one -- the multi-source
+    # process round-trip 0030 depends on.
+    result = evaluate_phase2_baseline(tmp_path / "phase2_out")
+
+    assert len(result.unresolved_graph.by_type(NodeType.PROCESS)) > 1
+    assert len(result.resolved_graph.by_type(NodeType.PROCESS)) == 1

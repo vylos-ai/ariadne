@@ -13,12 +13,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from ariadne.extraction import (
+    _INSTRUCTIONS,
     ExtractionPayload,
     ExtractionResult,
     FakeExtractionProvider,
     PydanticAIExtractionProvider,
 )
-from ariadne.schema import EDGE_TYPES, NODE_TYPES, Edge, Node
+from ariadne.schema import EDGE_TYPES, NODE_TYPES, Edge, EdgeType, Node, NodeType
 
 
 @pytest.fixture(autouse=True)
@@ -88,6 +89,38 @@ def test_extraction_payload_type_hints_are_plain_strings_not_enums():
     assert edge_type_field.annotation is str
     assert "ProcessStep" in node_type_field.description
     assert "triggers" in edge_type_field.description
+
+
+def test_node_type_hint_advertises_process_to_the_model():
+    # Process reaches the prompt for free via NODE_TYPES (0029) -- guard that,
+    # so a future narrowing of the hint list can't silently drop it.
+    node_fields = ExtractionPayload.model_fields["nodes"].annotation
+    description = node_fields.__args__[0].model_fields["type"].description
+
+    assert "Process" in description
+
+
+def test_instructions_tell_the_model_how_to_name_and_attribute_processes():
+    instructions = _INSTRUCTIONS.lower()
+
+    assert "process" in instructions
+    assert "part_of" in instructions
+    # named by what the business calls it, and never invented
+    assert "business" in instructions
+    assert "invent" in instructions
+
+
+def test_default_payload_emits_an_evidence_backed_process_with_members():
+    result = FakeExtractionProvider().extract("anything")
+
+    processes = [n for n in result.nodes if n.type is NodeType.PROCESS]
+    assert len(processes) == 1
+    assert processes[0].evidence_ids, "process node must be evidence-backed"
+
+    part_of = [e for e in result.edges if e.type is EdgeType.PART_OF]
+    assert len(part_of) == 1
+    assert part_of[0].target == processes[0].id
+    assert part_of[0].evidence_ids, "part_of must be evidence-backed like any edge"
 
 
 def test_pydanticai_provider_parses_agent_output_into_schema_objects():

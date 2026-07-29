@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: done
 priority: high
 owner:
 created: 2026-07-29
@@ -31,38 +31,38 @@ their own block and become mergeable with no new machinery.
 
 ## Acceptance Criteria
 
-- [ ] Extraction emits `Process` nodes and `part_of` edges. `ExtractedNode.type`
+- [x] Extraction emits `Process` nodes and `part_of` edges. `ExtractedNode.type`
       already advertises the type list from `NODE_TYPES`, so `Process` reaches
       the prompt automatically once 0029 lands — verify that, then extend
       `extraction.py::_INSTRUCTIONS` to say explicitly what a process is and
       that steps should be attributed to one.
-- [ ] `_INSTRUCTIONS` tells the model to name a process by what the **business**
+- [x] `_INSTRUCTIONS` tells the model to name a process by what the **business**
       calls it, and not to invent one when a document only mentions isolated
       steps. A wrong process is worse than a missing one — it groups unrelated
       work under a confident-looking heading.
-- [ ] `part_of` edges are evidence-backed like everything else. `Edge.__post_init__`
+- [x] `part_of` edges are evidence-backed like everything else. `Edge.__post_init__`
       already raises without `evidence_ids`; confirm extraction populates them
       rather than working around the check.
-- [ ] Entity resolution merges duplicate `Process` nodes across sources.
+- [x] Entity resolution merges duplicate `Process` nodes across sources.
       `_cluster_nodes` blocks by type, so this should work via `_label_similarity`
       already — verify with a test using two sources naming one process
       differently, and tune only if it demonstrably fails.
-- [ ] When two `Process` nodes merge, their members merge too: `part_of` edges
+- [x] When two `Process` nodes merge, their members merge too: `part_of` edges
       from both are retargeted to the surviving node, with no duplicates left
       behind. Cover this explicitly — it is the case most likely to be wrong.
-- [ ] Merged-away processes are reported in the `resolve` log entry
+- [x] Merged-away processes are reported in the `resolve` log entry
       (`log.md` already records `N merged` — the count must include processes).
-- [ ] Extraction over a multi-source run still namespaces ids
+- [x] Extraction over a multi-source run still namespaces ids
       (`pipeline.py::_namespace_id`) and resolution still collapses them. A
       `Process` node must survive that round-trip like any other node.
-- [ ] A test covering the case that matters most: two source documents
+- [x] A test covering the case that matters most: two source documents
       describing **two different** processes that share a `Role` and a `System`
       produce two `Process` nodes, and the shared Role/System are *not*
       duplicated into one per process.
-- [ ] Baseline eval refreshed. `baseline.py::_LABEL_KEYS_TO_VARY` and
+- [x] Baseline eval refreshed. `baseline.py::_LABEL_KEYS_TO_VARY` and
       `_scope_node_evidence_to_source` both hardcode `!= "Evidence"` — check
       whether `Process` should be varied like other labelled nodes.
-- [ ] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
+- [x] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
 
 ## Notes
 

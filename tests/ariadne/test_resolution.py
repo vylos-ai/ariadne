@@ -19,6 +19,7 @@ from ariadne.resolution import (
 )
 from ariadne.schema import Edge, EdgeType, Node, NodeType
 from ariadne.validation import validate
+from ariadne.vault import graph_counts
 
 
 @pytest.fixture(autouse=True)
@@ -314,6 +315,105 @@ def test_pydanticai_adjudicator_not_consulted_at_or_above_auto_merge_threshold()
     resolved = resolve(store, adjudicator=adjudicator)
 
     assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+
+
+def _process(node_id: str, name: str, evidence_ids: list[str] | None = None) -> Node:
+    return Node(
+        id=node_id,
+        type=NodeType.PROCESS,
+        properties={"name": name},
+        evidence_ids=evidence_ids or [],
+    )
+
+
+def test_resolve_merges_the_same_process_named_differently_across_sources():
+    # Two documents, one process, two namings -- the case 0030 exists for.
+    store = InMemoryGraphStore()
+    store.add_node(_process("doc-a-proc", "Returned order handling"))
+    store.add_node(_process("doc-b-proc", "Returned order handling process"))
+
+    resolved = resolve(store)
+
+    processes = resolved.by_type(NodeType.PROCESS)
+    assert len(processes) == 1
+    assert processes[0].id == "doc-a-proc"
+
+
+def test_resolve_merges_wording_apart_processes_when_adjudicator_affirms():
+    # "RMA handling" vs "returned order process" is the same work under
+    # different words: below the auto-merge threshold, so the adjudicator
+    # decides rather than a Process-specific threshold.
+    store = InMemoryGraphStore()
+    store.add_node(_process("a-proc", "RMA handling"))
+    store.add_node(_process("b-proc", "RMA handling process"))
+    adjudicator = FakeAdjudicator(affirm={frozenset({"a-proc", "b-proc"})})
+
+    resolved = resolve(store, adjudicator=adjudicator)
+
+    assert len(resolved.by_type(NodeType.PROCESS)) == 1
+
+
+def test_resolve_retargets_part_of_edges_from_both_merged_processes():
+    store = InMemoryGraphStore()
+    store.add_node(_process("a-proc", "Returned order handling"))
+    store.add_node(_process("b-proc", "returned order handling"))
+    store.add_node(_step("a-step", "Open RMA"))
+    store.add_node(_step("c-step", "Inspect"))
+    for evidence_id in ("ev-1", "ev-2", "ev-3"):
+        store.add_node(_evidence(evidence_id, f"{evidence_id}.txt"))
+    for step, process, evidence in (
+        ("a-step", "a-proc", "ev-1"),
+        ("a-step", "b-proc", "ev-2"),
+        ("c-step", "b-proc", "ev-3"),
+    ):
+        store.add_edge(
+            Edge(
+                type=EdgeType.PART_OF,
+                source=step,
+                target=process,
+                evidence_ids=[evidence],
+            )
+        )
+
+    resolved = resolve(store)
+
+    edges = resolved.by_type(EdgeType.PART_OF)
+    assert {(e.source, e.target) for e in edges} == {
+        ("a-step", "a-proc"),
+        ("c-step", "a-proc"),
+    }
+    retargeted = [e for e in edges if e.source == "a-step"][0]
+    assert retargeted.evidence_ids == ["ev-1", "ev-2"]
+    assert validate(resolved) == []
+
+
+def test_resolve_keeps_two_distinct_processes_sharing_a_role_and_a_system():
+    # The case that matters most (0030): shared Role/System must collapse to
+    # one node each without dragging the two processes together.
+    store = InMemoryGraphStore()
+    store.add_node(_process("a-proc", "Returned order handling"))
+    store.add_node(_process("b-proc", "Supplier onboarding"))
+    store.add_node(Node(id="a-role", type=NodeType.ROLE, properties={"name": "Ops"}))
+    store.add_node(Node(id="b-role", type=NodeType.ROLE, properties={"name": "ops"}))
+    store.add_node(Node(id="a-sys", type=NodeType.SYSTEM, properties={"name": "SAP"}))
+    store.add_node(Node(id="b-sys", type=NodeType.SYSTEM, properties={"name": "sap"}))
+
+    resolved = resolve(store)
+
+    assert len(resolved.by_type(NodeType.PROCESS)) == 2
+    assert len(resolved.by_type(NodeType.ROLE)) == 1
+    assert len(resolved.by_type(NodeType.SYSTEM)) == 1
+
+
+def test_merged_count_includes_merged_away_processes():
+    store = InMemoryGraphStore()
+    store.add_node(_process("a-proc", "Returned order handling"))
+    store.add_node(_process("b-proc", "returned order handling"))
+
+    before_nodes, _ = graph_counts(store)
+    after_nodes, _ = graph_counts(resolve(store))
+
+    assert before_nodes - after_nodes == 1
 
 
 def test_ambiguity_floor_is_unchanged():

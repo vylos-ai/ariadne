@@ -76,6 +76,19 @@ _INSTRUCTIONS = (
     "Node ids must be stable, lowercase slugs: reuse the same id every time "
     "the same real-world entity (step, role, system, document, ...) is "
     "referenced, so nodes can be linked across edges and across documents.\n\n"
+    "A 'Process' node is a named unit of business work with a recognisable "
+    "start and end -- the thing colleagues would say they are 'doing' (e.g. "
+    "handling a returned order, onboarding a supplier), not a single step "
+    "and not a department. Name it the way the business names it, using the "
+    "wording the source text uses; do not coin a tidier name of your own. "
+    "Attribute the steps, decisions and exceptions you extract to the "
+    "process they belong to with a 'part_of' edge pointing at the Process "
+    "node; a step may belong to more than one process.\n\n"
+    "Do not invent a process. If the text only mentions isolated steps and "
+    "never indicates what larger piece of work they are part of, emit the "
+    "steps with no Process node at all -- a missing process is far better "
+    "than a wrong one, which groups unrelated work under a confident-looking "
+    "heading.\n\n"
     "Provenance is first-class: every edge except 'evidenced_by' must "
     "reference at least one evidence id pointing at the Evidence node it "
     "was inferred from. Do not emit an edge you cannot ground in the text."
@@ -116,6 +129,12 @@ _DEFAULT_PAYLOAD = {
             "properties": {"name": "Receive returned order"},
             "evidence_ids": ["ev-1"],
         },
+        {
+            "id": "process-1",
+            "type": "Process",
+            "properties": {"name": "Returned order handling"},
+            "evidence_ids": ["ev-1"],
+        },
     ],
     "edges": [
         {
@@ -123,7 +142,13 @@ _DEFAULT_PAYLOAD = {
             "source": "step-1",
             "target": "ev-1",
             "evidence_ids": [],
-        }
+        },
+        {
+            "type": "part_of",
+            "source": "step-1",
+            "target": "process-1",
+            "evidence_ids": ["ev-1"],
+        },
     ],
 }
 

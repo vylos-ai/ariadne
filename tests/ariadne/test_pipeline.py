@@ -9,6 +9,7 @@ import pytest
 from ariadne.extraction import FakeExtractionProvider
 from ariadne.graph_store import InMemoryGraphStore
 from ariadne.pipeline import run_extraction_pipeline
+from ariadne.resolution import resolve
 from ariadne.schema import EdgeType, NodeType
 from ariadne.validation import validate
 
@@ -522,3 +523,128 @@ def test_rejects_an_unknown_graph_path_suffix(tmp_path):
             FakeExtractionProvider(),
             graph_path=tmp_path / "graph.txt",
         )
+
+
+# --- process discovery across sources (0030) ---
+
+
+def _process_payload(process_name: str, step_name: str) -> dict:
+    """One document's worth of extraction: a process, its step, and the
+    shared Role/System both example documents mention."""
+    return {
+        "nodes": [
+            {"id": "ev-1", "type": "Evidence", "properties": {"text": step_name}},
+            {
+                "id": "proc-1",
+                "type": "Process",
+                "properties": {"name": process_name},
+                "evidence_ids": ["ev-1"],
+            },
+            {
+                "id": "step-1",
+                "type": "ProcessStep",
+                "properties": {"name": step_name},
+                "evidence_ids": ["ev-1"],
+            },
+            {
+                "id": "role-ops",
+                "type": "Role",
+                "properties": {"name": "Operations"},
+                "evidence_ids": ["ev-1"],
+            },
+            {
+                "id": "system-sap",
+                "type": "System",
+                "properties": {"name": "SAP"},
+                "evidence_ids": ["ev-1"],
+            },
+        ],
+        "edges": [
+            {
+                "type": "part_of",
+                "source": "step-1",
+                "target": "proc-1",
+                "evidence_ids": ["ev-1"],
+            },
+            {
+                "type": "owned_by",
+                "source": "step-1",
+                "target": "role-ops",
+                "evidence_ids": ["ev-1"],
+            },
+            {
+                "type": "requires",
+                "source": "step-1",
+                "target": "system-sap",
+                "evidence_ids": ["ev-1"],
+            },
+        ],
+    }
+
+
+class _PayloadByTextProvider:
+    def __init__(self, payload_by_text: dict) -> None:
+        self._payload_by_text = payload_by_text
+
+    def extract(self, text):
+        return FakeExtractionProvider(self._payload_by_text[text]).extract(text)
+
+
+def _two_process_corpus(tmp_path: Path) -> tuple[list[Path], _PayloadByTextProvider]:
+    text_a = "Source A: how we handle a returned order."
+    text_b = "Source B: how we onboard a new supplier."
+    source_a = tmp_path / "a.txt"
+    source_a.write_text(text_a)
+    source_b = tmp_path / "b.txt"
+    source_b.write_text(text_b)
+    provider = _PayloadByTextProvider(
+        {
+            text_a: _process_payload("Returned order handling", "Receive return"),
+            text_b: _process_payload("Supplier onboarding", "Collect supplier data"),
+        }
+    )
+    return [source_a, source_b], provider
+
+
+def test_process_nodes_survive_namespacing_and_resolution_round_trip(tmp_path):
+    text = "Source: how we handle a returned order."
+    source = tmp_path / "a.txt"
+    source.write_text(text)
+    provider = _PayloadByTextProvider(
+        {text: _process_payload("Returned order handling", "Receive return")}
+    )
+
+    store = run_extraction_pipeline([source], tmp_path / "out", provider).store
+
+    processes = store.by_type(NodeType.PROCESS)
+    assert len(processes) == 1
+    assert processes[0].id.endswith("-proc-1")
+    assert processes[0].id != "proc-1"  # namespaced by source digest
+
+    part_of = store.by_type(EdgeType.PART_OF)
+    assert len(part_of) == 1
+    assert part_of[0].target == processes[0].id
+    assert validate(store) == []
+
+    resolved = resolve(store)
+    assert len(resolved.by_type(NodeType.PROCESS)) == 1
+    assert validate(resolved) == []
+
+
+def test_two_documents_two_processes_share_one_role_and_one_system(tmp_path):
+    sources, provider = _two_process_corpus(tmp_path)
+
+    store = run_extraction_pipeline(sources, tmp_path / "out", provider).store
+    resolved = resolve(store)
+
+    processes = resolved.by_type(NodeType.PROCESS)
+    assert {p.properties["name"] for p in processes} == {
+        "Returned order handling",
+        "Supplier onboarding",
+    }
+    assert len(resolved.by_type(NodeType.ROLE)) == 1
+    assert len(resolved.by_type(NodeType.SYSTEM)) == 1
+    # the shared role/system belong to both processes, not one copy each
+    part_of_targets = {e.target for e in resolved.by_type(EdgeType.PART_OF)}
+    assert part_of_targets == {p.id for p in processes}
+    assert validate(resolved) == []
