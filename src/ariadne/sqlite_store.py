@@ -1,26 +1,35 @@
-"""SQLite-backed ``GraphStore`` implementation.
+"""SQLite-backed ``GraphStore`` implementation, on SQLAlchemy Core.
 
 The ``GraphStore`` protocol (see ``graph_store.py``) was written with a
 future Kùzu backend in mind, but Kùzu was archived by its vendor in October
 2025. Ariadne needs durable, indexed storage rather than a query engine --
-all multi-hop traversal already lives in Python in ``query.py`` -- so the
-backend is stdlib ``sqlite3``: one file, zero new dependencies.
+all multi-hop traversal lives in Python in ``query.py`` -- so the backend is
+a single local SQLite file.
 
-``properties`` and ``evidence_ids`` are stored as JSON text columns and
-round-tripped through the same ``node_to_dict`` / ``node_from_dict`` /
-``edge_to_dict`` / ``edge_from_dict`` helpers used by ``InMemoryGraphStore``,
-so there is exactly one serialization path for the domain model regardless
-of backend. ``save()`` / ``load()`` remain JSON export/import, matching
-``InMemoryGraphStore``, so existing fixtures and the eval harness are
-backend-agnostic.
+It is reached through SQLAlchemy rather than stdlib ``sqlite3`` for one
+reason: Alembic. Schema change is now routine (see ``migrations.py``), and
+before that an existing ``.db`` had no upgrade path at all. SQLAlchemy's
+query builder buys little against two tables of ``(id, type, JSON text)``,
+so usage here stays deliberately boring -- no ORM, no relational modelling
+of ``properties`` / ``evidence_ids``.
+
+Those columns are stored as JSON text and round-tripped through the same
+``node_to_dict`` / ``node_from_dict`` / ``edge_to_dict`` / ``edge_from_dict``
+helpers used by ``InMemoryGraphStore``, so there is exactly one serialization
+path for the domain model regardless of backend. ``save()`` / ``load()``
+remain JSON export/import, matching ``InMemoryGraphStore``, so existing
+fixtures and the eval harness are backend-agnostic.
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 
+from sqlalchemy import Row, create_engine, delete, literal_column, select
+from sqlalchemy.dialects.sqlite import insert
+
+from ariadne import migrations
 from ariadne.schema import (
     Edge,
     EdgeType,
@@ -31,68 +40,66 @@ from ariadne.schema import (
     node_from_dict,
     node_to_dict,
 )
+from ariadne.tables import edges, nodes
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS nodes(
-    id TEXT PRIMARY KEY,
-    type TEXT NOT NULL,
-    properties TEXT NOT NULL,
-    evidence_ids TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS edges(
-    type TEXT NOT NULL,
-    source TEXT NOT NULL REFERENCES nodes(id),
-    target TEXT NOT NULL REFERENCES nodes(id),
-    evidence_ids TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS edges_source ON edges(source);
-CREATE INDEX IF NOT EXISTS edges_target ON edges(target);
-CREATE INDEX IF NOT EXISTS nodes_type ON nodes(type);
-"""
+# ORDER BY rowid matches InMemoryGraphStore's insertion-ordered list --
+# without it, SQLite's OR-optimizer may satisfy the two halves of a
+# source/target WHERE clause from different indexes and return rows out of
+# insertion order, which breaks the two backends' output parity.
+_ROWID = literal_column("rowid")
 
 
 class SqliteGraphStore:
     """SQLite-backed reference implementation of ``GraphStore``.
 
-    SQLite foreign keys are off by default, so the ``REFERENCES`` clause in
-    the schema is documentation, not enforcement -- the dangling-endpoint
+    SQLite foreign keys are off by default, so the ``REFERENCES`` clauses in
+    the schema are documentation, not enforcement -- the dangling-endpoint
     guard in ``add_edge`` is implemented in Python to match
     ``InMemoryGraphStore``'s behaviour exactly (same error messages).
+
+    Opening a store whose schema is older than this build raises
+    ``migrations.SchemaOutOfDateError`` rather than writing against a
+    mismatched shape. A store that does not exist yet is created at the head
+    revision.
     """
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
+        if migrations.is_empty(self._path):
+            migrations.upgrade(self._path)
         # check_same_thread=False: callers that serve this store over ASGI
         # (see web.py) dispatch requests from a worker thread distinct from
         # the one that opened the store. Access is still effectively
-        # single-threaded per request; sqlite3's own statement-level locking
+        # single-threaded per request; SQLite's own statement-level locking
         # covers the rest.
-        self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        self._engine = create_engine(
+            migrations.database_url(self._path),
+            connect_args={"check_same_thread": False},
+        )
+        with self._engine.connect() as conn:
+            migrations.ensure_current(conn, self._path)
 
     def close(self) -> None:
-        self._conn.close()
+        self._engine.dispose()
 
     def add_node(self, node: Node) -> None:
         data = node_to_dict(node)
-        self._conn.execute(
-            """
-            INSERT INTO nodes(id, type, properties, evidence_ids)
-            VALUES (:id, :type, :properties, :evidence_ids)
-            ON CONFLICT(id) DO UPDATE SET
-                type = excluded.type,
-                properties = excluded.properties,
-                evidence_ids = excluded.evidence_ids
-            """,
-            {
-                "id": data["id"],
-                "type": data["type"],
-                "properties": json.dumps(data["properties"]),
-                "evidence_ids": json.dumps(data["evidence_ids"]),
+        statement = insert(nodes).values(
+            id=data["id"],
+            type=data["type"],
+            properties=json.dumps(data["properties"]),
+            evidence_ids=json.dumps(data["evidence_ids"]),
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[nodes.c.id],
+            set_={
+                "type": statement.excluded.type,
+                "properties": statement.excluded.properties,
+                "evidence_ids": statement.excluded.evidence_ids,
             },
         )
-        self._conn.commit()
+        with self._engine.begin() as conn:
+            conn.execute(statement)
 
     def add_edge(self, edge: Edge) -> None:
         if self.get_node(edge.source) is None:
@@ -104,104 +111,81 @@ class SqliteGraphStore:
                 f"cannot add edge: target node {edge.target!r} does not exist"
             )
         data = edge_to_dict(edge)
-        self._conn.execute(
-            """
-            INSERT INTO edges(type, source, target, evidence_ids)
-            VALUES (:type, :source, :target, :evidence_ids)
-            """,
-            {
-                "type": data["type"],
-                "source": data["source"],
-                "target": data["target"],
-                "evidence_ids": json.dumps(data["evidence_ids"]),
-            },
-        )
-        self._conn.commit()
+        with self._engine.begin() as conn:
+            conn.execute(
+                insert(edges).values(
+                    type=data["type"],
+                    source=data["source"],
+                    target=data["target"],
+                    evidence_ids=json.dumps(data["evidence_ids"]),
+                )
+            )
 
     def get_node(self, node_id: str) -> Node | None:
-        row = self._conn.execute(
-            "SELECT id, type, properties, evidence_ids FROM nodes WHERE id = ?",
-            (node_id,),
-        ).fetchone()
+        with self._engine.connect() as conn:
+            row = conn.execute(select(nodes).where(nodes.c.id == node_id)).one_or_none()
         if row is None:
             return None
         return self._node_from_row(row)
 
     def neighbors(self, node_id: str, edge_type: EdgeType | None = None) -> list[Edge]:
-        # ORDER BY rowid matches InMemoryGraphStore's insertion-ordered list --
-        # without it, SQLite's OR-optimizer may satisfy the two halves of the
-        # WHERE clause from different indexes and return rows out of
-        # insertion order, which breaks the two backends' output parity.
-        query = (
-            "SELECT type, source, target, evidence_ids FROM edges "
-            "WHERE (source = :node_id OR target = :node_id)"
+        query = select(edges).where(
+            (edges.c.source == node_id) | (edges.c.target == node_id)
         )
-        params: dict[str, str] = {"node_id": node_id}
         if edge_type is not None:
-            query += " AND type = :edge_type"
-            params["edge_type"] = edge_type.value
-        query += " ORDER BY rowid"
-        rows = self._conn.execute(query, params).fetchall()
-        return [self._edge_from_row(row) for row in rows]
+            query = query.where(edges.c.type == edge_type.value)
+        return self._edges_for(query.order_by(_ROWID))
 
     def by_type(self, type_: NodeType | EdgeType) -> list[Node] | list[Edge]:
         if isinstance(type_, NodeType):
-            rows = self._conn.execute(
-                "SELECT id, type, properties, evidence_ids FROM nodes "
-                "WHERE type = ? ORDER BY rowid",
-                (type_.value,),
-            ).fetchall()
-            return [self._node_from_row(row) for row in rows]
-        rows = self._conn.execute(
-            "SELECT type, source, target, evidence_ids FROM edges "
-            "WHERE type = ? ORDER BY rowid",
-            (type_.value,),
-        ).fetchall()
-        return [self._edge_from_row(row) for row in rows]
+            query = select(nodes).where(nodes.c.type == type_.value).order_by(_ROWID)
+            with self._engine.connect() as conn:
+                return [self._node_from_row(row) for row in conn.execute(query)]
+        query = select(edges).where(edges.c.type == type_.value).order_by(_ROWID)
+        return self._edges_for(query)
 
     def save(self, path: str | Path) -> None:
-        nodes = self._conn.execute(
-            "SELECT id, type, properties, evidence_ids FROM nodes ORDER BY rowid"
-        ).fetchall()
-        edges = self._conn.execute(
-            "SELECT type, source, target, evidence_ids FROM edges ORDER BY rowid"
-        ).fetchall()
+        with self._engine.connect() as conn:
+            node_rows = conn.execute(select(nodes).order_by(_ROWID)).all()
+            edge_rows = conn.execute(select(edges).order_by(_ROWID)).all()
         data = {
-            "nodes": [node_to_dict(self._node_from_row(row)) for row in nodes],
-            "edges": [edge_to_dict(self._edge_from_row(row)) for row in edges],
+            "nodes": [node_to_dict(self._node_from_row(row)) for row in node_rows],
+            "edges": [edge_to_dict(self._edge_from_row(row)) for row in edge_rows],
         }
         Path(path).write_text(json.dumps(data, indent=2))
 
     def load(self, path: str | Path) -> None:
         data = json.loads(Path(path).read_text())
-        self._conn.execute("DELETE FROM edges")
-        self._conn.execute("DELETE FROM nodes")
+        with self._engine.begin() as conn:
+            conn.execute(delete(edges))
+            conn.execute(delete(nodes))
         for node_data in data.get("nodes", []):
             self.add_node(node_from_dict(node_data))
         for edge_data in data.get("edges", []):
             self.add_edge(edge_from_dict(edge_data))
-        self._conn.commit()
+
+    def _edges_for(self, query) -> list[Edge]:
+        with self._engine.connect() as conn:
+            return [self._edge_from_row(row) for row in conn.execute(query)]
 
     @staticmethod
-    def _node_from_row(row: tuple) -> Node:
-        node_id, type_, properties, evidence_ids = row
+    def _node_from_row(row: Row) -> Node:
         return node_from_dict(
             {
-                "id": node_id,
-                "type": type_,
-                "properties": json.loads(properties),
-                "evidence_ids": json.loads(evidence_ids),
+                "id": row.id,
+                "type": row.type,
+                "properties": json.loads(row.properties),
+                "evidence_ids": json.loads(row.evidence_ids),
             }
         )
 
     @staticmethod
-    def _edge_from_row(row: tuple) -> Edge:
-        type_, source, target, evidence_ids = row
+    def _edge_from_row(row: Row) -> Edge:
         return edge_from_dict(
             {
-                "type": type_,
-                "source": source,
-                "target": target,
-                "evidence_ids": json.loads(evidence_ids),
+                "type": row.type,
+                "source": row.source,
+                "target": row.target,
+                "evidence_ids": json.loads(row.evidence_ids),
             }
         )

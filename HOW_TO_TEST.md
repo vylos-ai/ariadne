@@ -95,6 +95,16 @@ uv run ariadne export /tmp/gold_graph.db
 Output is byte-identical to the `.json` invocations above — this is
 regression-tested in `tests/ariadne/test_cli.py`.
 
+A `.db` file carries an Alembic schema revision. If it was written by an older
+build of Ariadne, opening it fails with a message naming the fix:
+
+```bash
+uv run ariadne upgrade /tmp/gold_graph.db
+```
+
+That is a no-op on an up-to-date file, and safe to run on `.db` files written
+before schema versioning existed.
+
 ## 3. Diagram projection
 
 ```bash
@@ -125,10 +135,24 @@ few real API calls per run.
 ```bash
 set -a; source .env; set +a
 
+# --dry-run first: reports how many documents would be ingested vs already
+# ingested, and costs nothing (the provider is never called).
+uv run ariadne extract \
+    tests/fixtures/returned_order/*.txt \
+    --output-dir /tmp/live --dry-run
+
 uv run ariadne extract \
     tests/fixtures/returned_order/email_customer_complaint.txt \
     tests/fixtures/returned_order/email_warehouse_escalation.txt \
     tests/fixtures/returned_order/interview_ops_lead.txt \
+    --output-dir /tmp/live
+
+# Re-running the same command is free: every document is already in the graph
+# (keyed by content hash), so all three are skipped. Interrupt a run and
+# re-issue it to see it resume where it stopped. Add --graph /tmp/live.db to
+# stream into SQLite instead of graph.json.
+uv run ariadne extract \
+    tests/fixtures/returned_order/*.txt \
     --output-dir /tmp/live
 
 uv run ariadne validate /tmp/live/graph.json

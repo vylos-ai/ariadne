@@ -51,6 +51,7 @@ from a graph query result — never stored as the primary artifact.
 
 ### Node types (initial schema)
 
+- `Process` — a named business process; the container its steps belong to
 - `ProcessStep` — an activity/task in a process
 - `Decision` — a branch point with conditions
 - `Role` — a person, team, or job function
@@ -64,7 +65,13 @@ from a graph query result — never stored as the primary artifact.
 ### Edge types (initial schema)
 
 `triggers`, `requires`, `produces`, `owned_by`, `escalates_to`,
-`depends_on`, `contradicts`, `supersedes`, `evidenced_by`
+`depends_on`, `contradicts`, `supersedes`, `part_of`, `evidenced_by`
+
+`part_of` scopes a `ProcessStep`/`Decision`/`Exception` to a `Process`, and
+carries evidence like any other claim. `Role`, `System`, `DataObject` and
+`Policy` are deliberately never `part_of` anything — they are shared across
+processes, and that cross-process reach is the structure the graph exists to
+expose. A node may be `part_of` more than one `Process`.
 
 ### Provenance is first-class, not metadata
 
@@ -138,15 +145,29 @@ Broaden connectors, add the human-in-the-loop review/correction interface.
 
 ## Open questions to resolve before/during Phase 0
 
-- Graph store choice: **decided — stdlib SQLite** (`src/ariadne/sqlite_store.py`,
-  task 0023). Kùzu, the embedded-graph option this question originally
-  favored, was archived by its vendor in October 2025, so it's off the
-  table. Neo4j and a Postgres graph extension were rejected for the same
-  reason they were always going to be: the target SMB customer can't run a
-  Neo4j cluster, and neither buys anything here — all multi-hop traversal
-  already lives in Python in `query.py`, so the store only needs to be
-  durable, indexed key/value storage, not a Cypher-capable query engine.
-  SQLite gives that with zero new dependencies and a single file per graph.
+- Graph store choice: **decided — SQLite via SQLAlchemy + Alembic**
+  (`src/ariadne/sqlite_store.py`, tasks 0023/0024, ported in 0035). Kùzu,
+  the embedded-graph option this question originally favored, was archived
+  by its vendor in October 2025, so it's off the table. Neo4j and a Postgres
+  graph extension were rejected for the same reason they were always going
+  to be: the target SMB customer can't run a Neo4j cluster, and neither buys
+  anything here — all multi-hop traversal already lives in Python in
+  `query.py`, so the store only needs to be durable, indexed key/value
+  storage, not a Cypher-capable query engine. SQLite gives that with a
+  single file per graph.
+  The original decision also claimed *zero new dependencies* (stdlib
+  `sqlite3`). That part changed in task 0035, and the reason is Alembic, not
+  the ORM: a `.db` written by an older build met `CREATE TABLE IF NOT
+  EXISTS`, was silently left on the old shape, and surfaced as corrupt data
+  much later. Schema change is now routine, so versioned migrations are
+  worth two dependencies. SQLAlchemy came along because Alembic is coupled
+  to its metadata; usage stays deliberately boring — Core, no ORM,
+  `properties`/`evidence_ids` remain JSON text columns, and traversal stays
+  in Python.
+  Opening a `.db` older than the code raises rather than writing against a
+  mismatched shape; `ariadne upgrade <path>` migrates it (pre-Alembic files
+  included). New migrations: `uv run alembic revision --autogenerate -m ...`
+  against the repo-root `alembic.ini`.
   `graph_store.open_store(path)` picks the backend (`InMemoryGraphStore`
   for `.json`, `SqliteGraphStore` for `.db`/`.sqlite`) from the path
   suffix, so the CLI and MCP server don't need to know which one they're
