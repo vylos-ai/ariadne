@@ -317,6 +317,12 @@ header h1 {
   cursor: pointer;
 }
 
+/* Legend toggles hide nodes/edges in place -- no DOM rebuild, so the user's
+   pan/zoom survives (task 0032). */
+.rg-hidden {
+  display: none;
+}
+
 .rg-node rect,
 .rg-node polygon {
   fill: var(--rg-ProcessStep-bg);

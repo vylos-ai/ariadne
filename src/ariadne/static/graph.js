@@ -11,6 +11,12 @@
 // build step. Layout is seeded from node ids, never from a random source, so
 // the same graph always produces the same picture -- two extraction runs are
 // only comparable by eye if the picture is stable.
+//
+// The solver runs as a requestAnimationFrame tick loop (task 0032) so the
+// graph settles visibly and reacts to drags. Determinism survives because the
+// loop steps a FIXED number of times per frame with a FIXED alpha decay --
+// never on wall-clock delta time, which would make the settled picture depend
+// on frame rate. Wall-clock time is not read anywhere in this file.
 
 (() => {
   "use strict";
@@ -21,7 +27,17 @@
   const MIN_NODE_WIDTH = 76;
   const MAX_NODE_WIDTH = 190;
   const MAX_LABEL_CHARS = 26;
-  const ITERATIONS = 400;
+
+  // Simulation schedule. alpha decays by a constant factor per step and the
+  // loop stops below ALPHA_MIN, so a settled graph costs nothing; the total
+  // step count (~350) is therefore fixed, which is what keeps the settled
+  // positions reproducible.
+  const ALPHA_START = 1;
+  const ALPHA_MIN = 0.005;
+  const ALPHA_DECAY = 0.985;
+  const ALPHA_REHEAT = 0.4;
+  const STEPS_PER_FRAME = 3;
+  const VELOCITY_DECAY = 0.4;
 
   // Deterministic 32-bit string hash (FNV-1a) -- seeds initial positions from
   // the node id, so layout depends only on the graph's content.
@@ -144,15 +160,25 @@
       edges: [],
       hiddenNodeTypes: new Set(["Evidence"]),
       hiddenEdgeTypes: new Set(),
-      // Positions survive re-layouts (a type toggle) so a node the user
-      // dragged somewhere meaningful stays put.
-      pinned: new Map(),
-      layout: new Map(),
+      // Persistent particles, one per node: {id, x, y, vx, vy, fx, fy, fixed}.
+      // Velocities carry between ticks, and a dragged node is `fixed` -- a
+      // real constraint on the simulation, still pushing and pulling its
+      // neighbours, not a position patched over the solver's output.
+      sim: new Map(),
+      simNodes: [],
+      simEdges: [],
+      size: { width: 900, height: 600 },
+      alpha: 0,
+      frame: null,
+      dragging: false,
+      fitPending: false,
+      viewportMoved: false,
       selectedId: null,
       transform: { x: 0, y: 0, k: 1 },
       rendered: false,
       svg: null,
       root: null,
+      emptyEl: null,
       nodeEls: new Map(),
       edgeEls: [],
     };
@@ -172,105 +198,203 @@
       );
     }
 
-    // --- layout ----------------------------------------------------------
+    // --- simulation --------------------------------------------------------
 
-    function layout(nodes, edges) {
-      const n = nodes.length;
-      const positions = new Map();
-      if (n === 0) return positions;
-
-      const width = Math.max(600, container.clientWidth || 900);
-      const height = Math.max(420, container.clientHeight || 600);
-      const k = Math.sqrt((width * height) / n);
-
-      // Seeded ring placement: deterministic, and spread enough that the
-      // first repulsion pass has something to work with.
-      const points = nodes.map((node, index) => {
+    // Seeded ring placement: deterministic, and spread enough that the first
+    // repulsion pass has something to work with. Every node gets a particle,
+    // including currently hidden ones, so a legend toggle never re-seeds and
+    // never re-solves from scratch.
+    function seedSimulation() {
+      state.size = {
+        width: Math.max(600, container.clientWidth || 900),
+        height: Math.max(420, container.clientHeight || 600),
+      };
+      const { width, height } = state.size;
+      const nodes = state.nodes;
+      const n = nodes.length || 1;
+      const sim = new Map();
+      nodes.forEach((node, index) => {
+        const previous = state.sim.get(node.id);
+        if (previous) {
+          sim.set(node.id, previous);
+          return;
+        }
         const seed = hashString(node.id);
         const angle = 2 * Math.PI * (index / n) + seededUnit(seed) * 0.9;
-        const radius = (0.25 + 0.7 * seededUnit(seed ^ 0x9e3779b9)) * Math.min(width, height) * 0.45;
-        return {
+        const radius =
+          (0.25 + 0.7 * seededUnit(seed ^ 0x9e3779b9)) * Math.min(width, height) * 0.45;
+        sim.set(node.id, {
           id: node.id,
           x: width / 2 + Math.cos(angle) * radius,
           y: height / 2 + Math.sin(angle) * radius,
-          dx: 0,
-          dy: 0,
-        };
+          vx: 0,
+          vy: 0,
+          fx: 0,
+          fy: 0,
+          fixed: false,
+        });
       });
-      const byId = new Map(points.map((p) => [p.id, p]));
+      state.sim = sim;
+      state.alpha = ALPHA_START;
+    }
 
-      let temperature = Math.min(width, height) / 8;
-      const cooling = temperature / (ITERATIONS + 1);
+    // One simulation step. Fixed size, fixed decay: no wall clock anywhere.
+    function step() {
+      const points = state.simNodes;
+      const n = points.length;
+      state.alpha *= ALPHA_DECAY;
+      if (n === 0) return;
 
-      for (let step = 0; step < ITERATIONS; step += 1) {
-        for (const p of points) {
-          p.dx = 0;
-          p.dy = 0;
-        }
+      const { width, height } = state.size;
+      const k = Math.sqrt((width * height) / n);
+      const maxStep = (state.alpha * Math.min(width, height)) / 8;
 
-        for (let i = 0; i < points.length; i += 1) {
-          for (let j = i + 1; j < points.length; j += 1) {
-            const a = points[i];
-            const b = points[j];
-            let dx = a.x - b.x;
-            let dy = a.y - b.y;
-            let dist = Math.hypot(dx, dy);
-            if (dist < 0.01) {
-              // Exactly-coincident nodes: nudge deterministically, not randomly.
-              dx = ((hashString(a.id) % 100) - 50) / 100 || 0.5;
-              dy = ((hashString(b.id) % 100) - 50) / 100 || 0.5;
-              dist = Math.hypot(dx, dy);
-            }
-            const force = (k * k) / dist;
-            const ux = (dx / dist) * force;
-            const uy = (dy / dist) * force;
-            a.dx += ux;
-            a.dy += uy;
-            b.dx -= ux;
-            b.dy -= uy;
+      for (const p of points) {
+        p.fx = 0;
+        p.fy = 0;
+      }
+
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          const a = points[i];
+          const b = points[j];
+          let dx = a.x - b.x;
+          let dy = a.y - b.y;
+          let dist = Math.hypot(dx, dy);
+          if (dist < 0.01) {
+            // Exactly-coincident nodes: nudge deterministically, not randomly.
+            dx = ((hashString(a.id) % 100) - 50) / 100 || 0.5;
+            dy = ((hashString(b.id) % 100) - 50) / 100 || 0.5;
+            dist = Math.hypot(dx, dy);
           }
-        }
-
-        for (const edge of edges) {
-          const a = byId.get(edge.source);
-          const b = byId.get(edge.target);
-          if (!a || !b || a === b) continue;
-          const dx = a.x - b.x;
-          const dy = a.y - b.y;
-          const dist = Math.max(0.01, Math.hypot(dx, dy));
-          const force = (dist * dist) / k;
+          const force = (k * k) / dist;
           const ux = (dx / dist) * force;
           const uy = (dy / dist) * force;
-          a.dx -= ux;
-          a.dy -= uy;
-          b.dx += ux;
-          b.dy += uy;
+          a.fx += ux;
+          a.fy += uy;
+          b.fx -= ux;
+          b.fy -= uy;
         }
+      }
 
-        for (const p of points) {
-          // Weak pull to the centre keeps disconnected components on screen.
-          p.dx += (width / 2 - p.x) * 0.012;
-          p.dy += (height / 2 - p.y) * 0.012;
-
-          const disp = Math.max(0.01, Math.hypot(p.dx, p.dy));
-          const limit = Math.min(disp, temperature);
-          p.x += (p.dx / disp) * limit;
-          p.y += (p.dy / disp) * limit;
-        }
-        temperature -= cooling;
+      for (const edge of state.simEdges) {
+        const a = state.sim.get(edge.source);
+        const b = state.sim.get(edge.target);
+        if (!a || !b || a === b) continue;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dist = Math.max(0.01, Math.hypot(dx, dy));
+        const force = (dist * dist) / k;
+        const ux = (dx / dist) * force;
+        const uy = (dy / dist) * force;
+        a.fx -= ux;
+        a.fy -= uy;
+        b.fx += ux;
+        b.fy += uy;
       }
 
       for (const p of points) {
-        positions.set(p.id, state.pinned.get(p.id) || { x: p.x, y: p.y });
+        // A dragged node still pushes and pulls its neighbours above -- it
+        // just does not integrate. That is what makes the drawn picture an
+        // actual solution to the layout it shows.
+        if (p.fixed) {
+          p.vx = 0;
+          p.vy = 0;
+          continue;
+        }
+        // Weak pull to the centre keeps disconnected components on screen.
+        p.fx += (width / 2 - p.x) * 0.012;
+        p.fy += (height / 2 - p.y) * 0.012;
+
+        const disp = Math.max(0.01, Math.hypot(p.fx, p.fy));
+        const limit = Math.min(disp, maxStep);
+        p.vx = (p.vx + (p.fx / disp) * limit) * VELOCITY_DECAY;
+        p.vy = (p.vy + (p.fy / disp) * limit) * VELOCITY_DECAY;
+        p.x += p.vx;
+        p.y += p.vy;
       }
-      return positions;
+    }
+
+    function prefersReducedMotion() {
+      return (
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      );
+    }
+
+    // app.js hides the pane with the `hidden` attribute; a naive loop would
+    // keep ticking against an invisible panel.
+    function isHidden() {
+      return (
+        typeof container.closest === "function" && container.closest("[hidden]") !== null
+      );
+    }
+
+    function stopLoop() {
+      if (state.frame !== null) {
+        cancelAnimationFrame(state.frame);
+        state.frame = null;
+      }
+    }
+
+    function settle() {
+      // Reduced motion: run the identical schedule to completion in one pass,
+      // so the final picture matches the animated one exactly.
+      while (state.alpha > ALPHA_MIN) step();
+      syncPositions();
+      finishSettling();
+    }
+
+    function finishSettling() {
+      // Fit once, when the initial layout first comes to rest -- never per
+      // tick (the viewport would drift while settling) and never after a drag
+      // or a legend toggle re-heats it (the view would yank out from under
+      // the user). A viewport the user has already touched is never touched.
+      if (state.fitPending && !state.viewportMoved) fitToContainer();
+      state.fitPending = false;
+    }
+
+    function tick() {
+      state.frame = null;
+      if (isHidden()) return; // resumed by show()
+      for (let i = 0; i < STEPS_PER_FRAME && state.alpha > ALPHA_MIN; i += 1) {
+        step();
+      }
+      syncPositions();
+      if (state.alpha > ALPHA_MIN) {
+        state.frame = requestAnimationFrame(tick);
+      } else {
+        finishSettling();
+      }
+    }
+
+    function startLoop() {
+      if (!state.svg || state.frame !== null) return;
+      if (state.alpha <= ALPHA_MIN || isHidden()) return;
+      if (prefersReducedMotion()) {
+        // Settling is synchronous here, so don't do it per pointermove --
+        // the drag itself already moves the node; the rest catches up on drop.
+        if (!state.dragging) settle();
+        return;
+      }
+      state.frame = requestAnimationFrame(tick);
+    }
+
+    function reheat() {
+      state.alpha = Math.max(state.alpha, ALPHA_REHEAT);
+      startLoop();
+    }
+
+    function syncPositions() {
+      for (const p of state.simNodes) updateNodePosition(p.id);
+      updateEdgePositions();
     }
 
     // --- rendering -------------------------------------------------------
 
     function edgeGeometry(edge, index, parallelCount) {
-      const a = state.layout.get(edge.source);
-      const b = state.layout.get(edge.target);
+      const a = state.sim.get(edge.source);
+      const b = state.sim.get(edge.target);
       if (!a || !b) return null;
 
       if (edge.source === edge.target) {
@@ -310,6 +434,7 @@
 
     function updateEdgePositions() {
       for (const entry of state.edgeEls) {
+        if (!entry.visible) continue;
         const geo = edgeGeometry(entry.edge, entry.index, entry.parallelCount);
         if (!geo) continue;
         entry.path.setAttribute("d", geo.d);
@@ -320,7 +445,7 @@
 
     function updateNodePosition(nodeId) {
       const el = state.nodeEls.get(nodeId);
-      const pos = state.layout.get(nodeId);
+      const pos = state.sim.get(nodeId);
       if (el && pos) el.setAttribute("transform", `translate(${pos.x} ${pos.y})`);
     }
 
@@ -349,7 +474,7 @@
     }
 
     function fitToContainer() {
-      const positions = Array.from(state.layout.values());
+      const positions = state.simNodes;
       if (positions.length === 0) {
         state.transform = { x: 0, y: 0, k: 1 };
         applyTransform();
@@ -373,24 +498,46 @@
       applyTransform();
     }
 
-    function draw() {
+    // Visibility is a class toggle over an already-built DOM plus a change of
+    // simulation membership. A legend toggle therefore costs neither a DOM
+    // rebuild nor the user's pan/zoom.
+    function applyVisibility() {
       const nodes = visibleNodes();
       const nodeIds = new Set(nodes.map((n) => n.id));
-      const edges = visibleEdges(nodeIds);
+      const edges = new Set(visibleEdges(nodeIds));
 
-      state.layout = layout(nodes, edges);
+      for (const [nodeId, el] of state.nodeEls) {
+        el.classList.toggle("rg-hidden", !nodeIds.has(nodeId));
+      }
+      for (const entry of state.edgeEls) {
+        entry.visible = edges.has(entry.edge);
+        entry.group.classList.toggle("rg-hidden", !entry.visible);
+      }
+
+      state.simNodes = nodes.map((n) => state.sim.get(n.id)).filter(Boolean);
+      state.simEdges = state.edgeEls.filter((e) => e.visible).map((e) => e.edge);
+      if (state.emptyEl) state.emptyEl.hidden = nodes.length > 0;
+      updateEdgePositions();
+    }
+
+    function draw() {
       state.nodeEls = new Map();
       state.edgeEls = [];
+      state.viewportMoved = false;
+      state.fitPending = true;
+      stopLoop();
+      seedSimulation();
 
-      container.innerHTML = "";
-      if (nodes.length === 0) {
-        const empty = document.createElement("p");
-        empty.className = "empty-state";
-        empty.textContent = "No nodes visible — enable a type below.";
-        container.appendChild(empty);
-        state.svg = null;
-        return;
-      }
+      const nodes = state.nodes;
+      const edges = state.edges;
+
+      container.replaceChildren();
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = "No nodes visible — enable a type below.";
+      empty.hidden = true;
+      container.appendChild(empty);
+      state.emptyEl = empty;
 
       const svg = svgEl("svg", { class: "rg-svg", "aria-label": "Raw process graph" });
       const defs = svgEl("defs", {});
@@ -449,10 +596,10 @@
             label,
             index,
             parallelCount: bucket.length,
+            visible: true,
           });
         });
       }
-      updateEdgePositions();
 
       for (const node of nodes) {
         const classes = ["rg-node", `rg-type-${node.type}`];
@@ -488,8 +635,11 @@
 
       container.appendChild(svg);
       bindPanZoom(svg);
+      applyVisibility();
+      syncPositions();
       fitToContainer();
       applySelection();
+      startLoop();
     }
 
     // --- interaction -----------------------------------------------------
@@ -508,31 +658,49 @@
 
       group.addEventListener("pointerdown", (event) => {
         event.stopPropagation();
+        const particle = state.sim.get(node.id);
+        if (!particle) return;
         const start = toGraphCoords(event);
-        const pos = state.layout.get(node.id);
-        dragging = { dx: start.x - pos.x, dy: start.y - pos.y, moved: 0 };
+        dragging = {
+          dx: start.x - particle.x,
+          dy: start.y - particle.y,
+          moved: 0,
+          particle,
+        };
+        // A dragged node is a constraint, not an override: it holds position
+        // while still repelling and attracting everything around it.
+        particle.fixed = true;
+        particle.vx = 0;
+        particle.vy = 0;
+        state.dragging = true;
         group.setPointerCapture(event.pointerId);
       });
 
       group.addEventListener("pointermove", (event) => {
         if (!dragging) return;
         const point = toGraphCoords(event);
-        const next = { x: point.x - dragging.dx, y: point.y - dragging.dy };
-        const previous = state.layout.get(node.id);
-        dragging.moved += Math.hypot(next.x - previous.x, next.y - previous.y);
-        state.layout.set(node.id, next);
-        state.pinned.set(node.id, next);
+        const particle = dragging.particle;
+        const nextX = point.x - dragging.dx;
+        const nextY = point.y - dragging.dy;
+        dragging.moved += Math.hypot(nextX - particle.x, nextY - particle.y);
+        particle.x = nextX;
+        particle.y = nextY;
         updateNodePosition(node.id);
         updateEdgePositions();
+        reheat();
       });
 
       const end = (event) => {
         if (!dragging) return;
         const wasClick = dragging.moved < 3;
+        // A click that never moved is a selection, not a pin.
+        if (wasClick) dragging.particle.fixed = false;
         dragging = null;
+        state.dragging = false;
         if (group.hasPointerCapture(event.pointerId)) {
           group.releasePointerCapture(event.pointerId);
         }
+        reheat();
         if (wasClick) onSelect(node.id);
       };
       group.addEventListener("pointerup", end);
@@ -561,6 +729,7 @@
         if (!panning) return;
         state.transform.x = event.clientX - panning.x;
         state.transform.y = event.clientY - panning.y;
+        state.viewportMoved = true;
         applyTransform();
       });
       const stop = (event) => {
@@ -588,6 +757,7 @@
           state.transform.x = px - (px - state.transform.x) * ratio;
           state.transform.y = py - (py - state.transform.y) * ratio;
           state.transform.k = k;
+          state.viewportMoved = true;
           applyTransform();
         },
         { passive: false },
@@ -641,7 +811,9 @@
           box.addEventListener("change", () => {
             if (box.checked) section.hidden.delete(type);
             else section.hidden.add(type);
-            draw();
+            applyVisibility();
+            applySelection();
+            reheat();
           });
           label.appendChild(box);
 
@@ -666,7 +838,10 @@
       setGraph(graph) {
         state.nodes = graph.nodes || [];
         state.edges = graph.edges || [];
-        state.pinned = new Map();
+        stopLoop();
+        state.sim = new Map();
+        state.simNodes = [];
+        state.simEdges = [];
         renderLegend();
         state.rendered = false;
       },
@@ -674,13 +849,18 @@
         if (!state.rendered) {
           draw();
           state.rendered = true;
+          return;
         }
+        // The loop parks itself while the pane is hidden; resume where it
+        // left off, which keeps the step count -- and the picture -- the same.
+        startLoop();
       },
       setSelected(nodeId) {
         state.selectedId = nodeId;
         applySelection();
       },
       fit() {
+        state.viewportMoved = false;
         fitToContainer();
       },
     };

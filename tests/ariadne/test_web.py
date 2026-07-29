@@ -217,6 +217,60 @@ def test_raw_graph_layout_is_deterministic(client):
     assert "Math.random" not in graph_js
 
 
+def test_raw_graph_layout_settles_as_an_animation_that_stops(client):
+    # Task 0032: the layout runs as a rAF tick loop, not one blocking solve,
+    # and it must stop once alpha decays past its floor rather than spin
+    # forever on a settled graph.
+    graph_js = client.get("/static/graph.js").text
+    assert "requestAnimationFrame(" in graph_js
+    assert "cancelAnimationFrame(" in graph_js
+    assert "ALPHA_MIN" in graph_js
+
+
+def test_raw_graph_simulation_steps_on_a_fixed_timestep(client):
+    # Determinism (task 0027) survives only if the step size and the alpha
+    # decay are constants. Stepping on wall-clock delta time would make the
+    # settled picture depend on frame timing.
+    graph_js = client.get("/static/graph.js").text
+    assert "Math.random" not in graph_js
+    for clock in ("Date.now", "performance.now", "getTime()", "new Date"):
+        assert clock not in graph_js, clock
+    # The rAF callback must not consume the timestamp argument it is handed.
+    assert re.search(r"function tick\(\s*\)", graph_js)
+
+
+def test_raw_graph_honours_reduced_motion_in_js(client):
+    # style.css has a global transition/animation kill-switch, but that is CSS
+    # and cannot stop a JS rAF loop -- the media query has to be checked here.
+    graph_js = client.get("/static/graph.js").text
+    assert "prefers-reduced-motion" in graph_js
+
+
+def test_raw_graph_drag_pins_a_node_in_the_simulation(client):
+    # Defect 1: pinning used to override the *output* of the solver, so the
+    # dragged node was still simulated as a free particle and its neighbours
+    # settled around a phantom. A drag must set a simulation constraint.
+    graph_js = client.get("/static/graph.js").text
+    assert "state.pinned" not in graph_js
+    assert re.search(r"\.fixed = true", graph_js)
+
+
+def test_raw_graph_legend_toggle_keeps_the_viewport(client):
+    # Defect 2: each toggle called draw() -- a full re-solve plus a DOM
+    # rebuild plus fitToContainer(), which threw away the user's pan/zoom.
+    graph_js = client.get("/static/graph.js").text
+    handler = re.search(
+        r'box\.addEventListener\("change", \(\) => \{(.*?)\n\s*\}\);',
+        graph_js,
+        re.S,
+    )
+    assert handler, "legend checkbox handler not found"
+    body = handler.group(1)
+    assert "draw()" not in body
+    assert "fitToContainer" not in body
+    assert "reheat" in body
+
+
 def test_raw_graph_view_makes_no_off_host_requests(client):
     # No CDN, no build step: everything the raw view needs is served from
     # here. The SVG namespace URI is a constant, not a fetch, and is the only
