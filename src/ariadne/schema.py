@@ -15,6 +15,7 @@ from enum import Enum
 
 
 class NodeType(str, Enum):
+    PROCESS = "Process"
     PROCESS_STEP = "ProcessStep"
     DECISION = "Decision"
     ROLE = "Role"
@@ -34,6 +35,7 @@ class EdgeType(str, Enum):
     DEPENDS_ON = "depends_on"
     CONTRADICTS = "contradicts"
     SUPERSEDES = "supersedes"
+    PART_OF = "part_of"
     EVIDENCED_BY = "evidenced_by"
 
 

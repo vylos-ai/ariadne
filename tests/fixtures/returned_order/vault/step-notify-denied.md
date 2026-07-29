@@ -18,6 +18,9 @@ type: ProcessStep
 ## owned_by
 - [[role-support]]
 
+## part_of
+- [[process-returned-order]]
+
 ## triggers
 - [[exception-denial-email-skipped]]
 - [[step-record-decision]]

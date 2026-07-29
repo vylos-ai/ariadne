@@ -14,6 +14,9 @@ type: ProcessStep
 ## owned_by
 - [[role-warehouse]]
 
+## part_of
+- [[process-returned-order]]
+
 ## produces
 - [[data-inspection-result]]
 

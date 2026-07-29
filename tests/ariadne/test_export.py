@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ariadne.export import to_mermaid
+from ariadne.export import _sanitize_id, to_mermaid
 from ariadne.graph_store import InMemoryGraphStore
 from ariadne.schema import Node, NodeType
 
@@ -75,6 +75,21 @@ def test_to_mermaid_never_includes_evidence_nodes_or_edges():
 
     assert "evidence" not in output.lower()
     assert "evidenced_by" not in output.lower()
+
+
+def test_to_mermaid_never_includes_the_process_container_node():
+    # A process-flow diagram is *of* one process -- a container node inside
+    # the flow is meaningless, so Process nodes never leak into the output.
+    store = _gold_store()
+    process_nodes = store.by_type(NodeType.PROCESS)
+    assert process_nodes, "gold graph must exercise the Process node type"
+
+    output = to_mermaid(store)
+
+    for node in process_nodes:
+        assert _sanitize_id(node.id) not in output
+        assert node.properties["name"] not in output
+    assert "part_of" not in output
 
 
 def test_to_mermaid_is_deterministic():

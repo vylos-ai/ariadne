@@ -15,6 +15,9 @@ type: ProcessStep
 ## depends_on
 - [[step-record-decision]]
 
+## part_of
+- [[process-returned-order]]
+
 ## produces
 - [[data-refund]]
 

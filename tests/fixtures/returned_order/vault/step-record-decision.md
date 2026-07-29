@@ -20,6 +20,9 @@ type: ProcessStep
 ## owned_by
 - [[role-warehouse]]
 
+## part_of
+- [[process-returned-order]]
+
 ## requires
 - [[system-returns-tracker]]
 

@@ -14,8 +14,9 @@ from ariadne.schema import (
 )
 
 
-def test_node_types_cover_all_eight():
+def test_node_types_cover_all_nine():
     assert NODE_TYPES == {
+        "Process",
         "ProcessStep",
         "Decision",
         "Role",
@@ -28,7 +29,7 @@ def test_node_types_cover_all_eight():
     assert {t.value for t in NodeType} == NODE_TYPES
 
 
-def test_edge_types_cover_all_nine():
+def test_edge_types_cover_all_ten():
     assert EDGE_TYPES == {
         "triggers",
         "requires",
@@ -39,8 +40,16 @@ def test_edge_types_cover_all_nine():
         "contradicts",
         "supersedes",
         "evidenced_by",
+        "part_of",
     }
     assert {t.value for t in EdgeType} == EDGE_TYPES
+
+
+def test_part_of_edge_requires_evidence_like_any_other_claim():
+    # Membership of a step in a process is a non-trivial claim about the
+    # business, so it is deliberately NOT evidence-exempt.
+    with pytest.raises(ValueError, match="evidence"):
+        Edge(type=EdgeType.PART_OF, source="step-1", target="process-1")
 
 
 def test_node_has_stable_id_type_properties_and_evidence():

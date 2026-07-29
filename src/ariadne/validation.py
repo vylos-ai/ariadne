@@ -16,6 +16,16 @@ from ariadne.schema import EdgeType, NodeType
 
 _EVIDENCE_EXEMPT_EDGE_TYPES = {EdgeType.EVIDENCED_BY}
 
+# Node types that may be scoped to a Process via ``part_of``. Role, System,
+# DataObject and Policy are deliberately left out: they are shared across
+# processes, and that cross-process reach is a fact worth seeing rather than a
+# modelling error. Evidence is never part of a process.
+_PART_OF_SOURCE_TYPES = {
+    NodeType.PROCESS_STEP,
+    NodeType.DECISION,
+    NodeType.EXCEPTION,
+}
+
 
 @dataclass
 class Violation:
@@ -74,6 +84,42 @@ def _check_evidence_ids(
     return violations
 
 
+def _check_part_of(graph: GraphStore, edge, subject: str) -> list[Violation]:
+    """A ``part_of`` edge must run from a step/decision/exception to a Process.
+
+    A node may be ``part_of`` more than one Process -- genuinely shared steps
+    exist, and forcing a choice loses information -- so multiplicity is not
+    checked here.
+    """
+    violations = []
+    source = graph.get_node(edge.source)
+    if source is not None and source.type not in _PART_OF_SOURCE_TYPES:
+        violations.append(
+            Violation(
+                kind="part_of_bad_source",
+                subject=subject,
+                message=(
+                    f"part_of source {edge.source!r} is a {source.type.value} "
+                    "node; only ProcessStep/Decision/Exception nodes belong "
+                    "to a Process"
+                ),
+            )
+        )
+    target = graph.get_node(edge.target)
+    if target is not None and target.type != NodeType.PROCESS:
+        violations.append(
+            Violation(
+                kind="part_of_bad_target",
+                subject=subject,
+                message=(
+                    f"part_of target {edge.target!r} is a {target.type.value} "
+                    "node, not a Process node"
+                ),
+            )
+        )
+    return violations
+
+
 def validate(graph: GraphStore) -> list[Violation]:
     """Check every edge and every node's evidence references for provenance
     violations. Returns the full list of violations found (not just the
@@ -95,5 +141,7 @@ def validate(graph: GraphStore) -> list[Violation]:
                 )
             )
         violations.extend(_check_evidence_ids(graph, edge.evidence_ids, subject))
+        if edge.type == EdgeType.PART_OF:
+            violations.extend(_check_part_of(graph, edge, subject))
 
     return violations

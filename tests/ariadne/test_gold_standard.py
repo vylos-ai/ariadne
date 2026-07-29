@@ -39,19 +39,30 @@ def test_gold_graph_exercises_expected_node_types():
     used_types = {
         node.type for node_type in NodeType for node in store.by_type(node_type)
     }
-    # Must exercise the majority of the schema's node types on a process
-    # this small -- proves the schema is fit for purpose, not just the
-    # trivially-easy ones.
-    assert {
+    # Must exercise every one of the schema's node types on a process this
+    # small -- proves the schema is fit for purpose, not just the
+    # trivially-easy ones. Strict equality, so a new node type has to be
+    # deliberately reflected in the gold standard rather than silently
+    # skipped.
+    assert used_types == set(NodeType)
+
+
+def test_gold_graph_scopes_its_process_nodes_with_part_of():
+    store = _load_gold_store()
+    processes = {node.id for node in store.by_type(NodeType.PROCESS)}
+    assert processes
+
+    part_of_edges = store.by_type(EdgeType.PART_OF)
+    assert part_of_edges
+    scoped_types = set()
+    for edge in part_of_edges:
+        assert edge.target in processes
+        scoped_types.add(store.get_node(edge.source).type)
+    assert scoped_types == {
         NodeType.PROCESS_STEP,
         NodeType.DECISION,
-        NodeType.ROLE,
-        NodeType.SYSTEM,
-        NodeType.DATA_OBJECT,
         NodeType.EXCEPTION,
-        NodeType.POLICY,
-        NodeType.EVIDENCE,
-    }.issubset(used_types)
+    }
 
 
 def test_every_edge_has_evidence():
@@ -82,7 +93,7 @@ def test_gold_graph_renders_one_vault_file_per_node(tmp_path):
     all_node_ids = {
         node.id for node_type in NodeType for node in store.by_type(node_type)
     }
-    written = {f.stem for f in out_dir.glob("*.md")}
+    written = {f.stem for f in out_dir.glob("*.md")} - {"index", "log"}
     assert written == all_node_ids
 
 

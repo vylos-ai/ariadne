@@ -89,6 +89,94 @@ def test_evidence_reference_pointing_at_non_evidence_node_is_reported():
     assert "not an Evidence node" in violations[0].message
 
 
+def _store_with_process_and_evidence() -> InMemoryGraphStore:
+    store = InMemoryGraphStore()
+    store.add_node(
+        Node(id="evidence-a", type=NodeType.EVIDENCE, properties={"source": "x.txt"})
+    )
+    store.add_node(
+        Node(
+            id="process-returns",
+            type=NodeType.PROCESS,
+            properties={"name": "Handling a returned order"},
+            evidence_ids=["evidence-a"],
+        )
+    )
+    return store
+
+
+def _add_part_of(store: InMemoryGraphStore, source: str, target: str) -> None:
+    store.add_edge(
+        Edge(
+            type=EdgeType.PART_OF,
+            source=source,
+            target=target,
+            evidence_ids=["evidence-a"],
+        )
+    )
+
+
+def test_part_of_from_process_step_to_process_is_not_a_violation():
+    store = _store_with_process_and_evidence()
+    for node_type in (NodeType.PROCESS_STEP, NodeType.DECISION, NodeType.EXCEPTION):
+        node_id = f"node-{node_type.value}"
+        store.add_node(Node(id=node_id, type=node_type, evidence_ids=["evidence-a"]))
+        _add_part_of(store, node_id, "process-returns")
+
+    assert validate(store) == []
+
+
+def test_part_of_from_a_disallowed_node_type_is_reported():
+    # Role/System/DataObject/Policy stay deliberately shared and unscoped.
+    store = _store_with_process_and_evidence()
+    store.add_node(
+        Node(id="system-erp", type=NodeType.SYSTEM, evidence_ids=["evidence-a"])
+    )
+    _add_part_of(store, "system-erp", "process-returns")
+
+    violations = validate(store)
+
+    assert len(violations) == 1
+    assert violations[0].kind == "part_of_bad_source"
+    assert "System" in violations[0].message
+
+
+def test_part_of_pointing_at_a_non_process_node_is_reported():
+    store = _store_with_process_and_evidence()
+    store.add_node(
+        Node(id="step-a", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
+    )
+    store.add_node(
+        Node(id="step-b", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
+    )
+    _add_part_of(store, "step-a", "step-b")
+
+    violations = validate(store)
+
+    assert len(violations) == 1
+    assert violations[0].kind == "part_of_bad_target"
+    assert "ProcessStep" in violations[0].message
+
+
+def test_a_step_may_belong_to_more_than_one_process():
+    store = _store_with_process_and_evidence()
+    store.add_node(
+        Node(
+            id="process-refunds",
+            type=NodeType.PROCESS,
+            properties={"name": "Issuing a refund"},
+            evidence_ids=["evidence-a"],
+        )
+    )
+    store.add_node(
+        Node(id="step-a", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
+    )
+    _add_part_of(store, "step-a", "process-returns")
+    _add_part_of(store, "step-a", "process-refunds")
+
+    assert validate(store) == []
+
+
 def test_evidenced_by_edge_with_no_evidence_ids_is_not_a_violation():
     store = InMemoryGraphStore()
     store.add_node(Node(id="step-a", type=NodeType.PROCESS_STEP))

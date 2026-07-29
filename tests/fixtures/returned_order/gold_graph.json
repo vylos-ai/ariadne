@@ -28,6 +28,19 @@
       "evidence_ids": []
     },
     {
+      "id": "process-returned-order",
+      "type": "Process",
+      "properties": {
+        "name": "Handling a returned order",
+        "description": "End-to-end handling of a customer return: RMA intake, inbound shipping, warehouse inspection, and the refund or replacement that follows."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
       "id": "role-support",
       "type": "Role",
       "properties": {
@@ -494,6 +507,86 @@
       "type": "depends_on",
       "source": "step-notify-denied",
       "target": "step-record-decision",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "decision-inspection-outcome",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "exception-manual-reship-handoff",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "exception-denial-email-skipped",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-open-rma",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-send-label",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-inspect-item",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-record-decision",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-create-reship-order",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-process-refund",
+      "target": "process-returned-order",
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "part_of",
+      "source": "step-notify-denied",
+      "target": "process-returned-order",
       "evidence_ids": [
         "evidence-interview-ops-lead"
       ]

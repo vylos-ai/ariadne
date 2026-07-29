@@ -11,6 +11,9 @@ type: Decision
 
 # decision-inspection-outcome
 
+## part_of
+- [[process-returned-order]]
+
 ## requires
 - [[policy-final-sale-if-worn]]
 

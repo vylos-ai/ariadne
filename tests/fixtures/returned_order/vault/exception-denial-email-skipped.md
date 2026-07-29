@@ -11,5 +11,8 @@ type: Exception
 
 # exception-denial-email-skipped
 
+## part_of
+- [[process-returned-order]]
+
 ## triggers
 - [[step-notify-denied]]
