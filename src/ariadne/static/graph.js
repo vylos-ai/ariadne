@@ -35,7 +35,11 @@
   const ALPHA_START = 1;
   const ALPHA_MIN = 0.005;
   const ALPHA_DECAY = 0.985;
-  const ALPHA_REHEAT = 0.4;
+  // Energy restored when a drag disturbs the graph. Deliberately low: a drag
+  // should let neighbours give way locally, not re-solve the whole layout.
+  // At 0.4 this was ~step 60 of 350 -- the vigorous early phase -- so touching
+  // one node visibly shook every other node.
+  const ALPHA_REHEAT = 0.12;
   const STEPS_PER_FRAME = 3;
   const VELOCITY_DECAY = 0.4;
 
@@ -700,7 +704,9 @@
         if (group.hasPointerCapture(event.pointerId)) {
           group.releasePointerCapture(event.pointerId);
         }
-        reheat();
+        // Selecting a node must not disturb the layout -- only an actual drag
+        // moved anything, so only an actual drag has anything to settle.
+        if (!wasClick) reheat();
         if (wasClick) onSelect(node.id);
       };
       group.addEventListener("pointerup", end);

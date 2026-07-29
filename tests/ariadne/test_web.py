@@ -255,6 +255,19 @@ def test_raw_graph_drag_pins_a_node_in_the_simulation(client):
     assert re.search(r"\.fixed = true", graph_js)
 
 
+def test_raw_graph_selecting_a_node_does_not_disturb_the_layout(client):
+    # Clicking a node to select it used to reheat the simulation, so merely
+    # touching one node visibly shook every other node. Only a real drag moves
+    # anything, so only a real drag has anything to settle.
+    graph_js = client.get("/static/graph.js").text
+    assert "if (!wasClick) reheat();" in graph_js
+    # And the disturbance a drag does cause must stay local rather than
+    # restarting the vigorous early phase of the solve.
+    reheat = re.search(r"ALPHA_REHEAT = ([\d.]+);", graph_js)
+    assert reheat, "ALPHA_REHEAT not found"
+    assert float(reheat.group(1)) <= 0.15
+
+
 def test_raw_graph_legend_toggle_keeps_the_viewport(client):
     # Defect 2: each toggle called draw() -- a full re-solve plus a DOM
     # rebuild plus fitToContainer(), which threw away the user's pan/zoom.
