@@ -18,6 +18,11 @@
     // "fit": scale down to the container width (may be illegible on wide
     // graphs, but useful for a quick overview). Default to legible.
     diagramZoom: "100",
+    // "raw" (the property graph itself) or "flow" (the mermaid process-flow
+    // projection). Raw is the default: mermaid drops half the node types.
+    view: "raw",
+    flowRendered: false,
+    rawGraph: null,
   };
 
   const sidebarEl = document.getElementById("sidebar");
@@ -26,6 +31,10 @@
   const statusEl = document.getElementById("status");
   const zoom100Button = document.getElementById("zoom-100");
   const zoomFitButton = document.getElementById("zoom-fit");
+  const rawViewEl = document.getElementById("raw-view");
+  const flowViewEl = document.getElementById("flow-view");
+  const rawButton = document.getElementById("view-raw");
+  const flowButton = document.getElementById("view-flow");
 
   function escapeHtml(value) {
     return String(value)
@@ -122,7 +131,39 @@
     for (const el of sidebarEl.querySelectorAll(".node-item")) {
       el.classList.toggle("selected", el.dataset.nodeId === state.selectedId);
     }
+    if (state.rawGraph) state.rawGraph.setSelected(state.selectedId);
   }
+
+  // --- Views ---------------------------------------------------------
+
+  // The switcher is a view selector, not a rerender: selecting nodes must
+  // never bounce the user back to a view they didn't choose.
+  function setView(view) {
+    state.view = view;
+    try {
+      sessionStorage.setItem("ariadne.view", view);
+    } catch (error) {
+      // Private-mode / disabled storage: in-memory state is enough.
+    }
+    if (rawViewEl) rawViewEl.hidden = view !== "raw";
+    if (flowViewEl) flowViewEl.hidden = view !== "flow";
+    if (rawButton) rawButton.setAttribute("aria-pressed", String(view === "raw"));
+    if (flowButton) flowButton.setAttribute("aria-pressed", String(view === "flow"));
+
+    if (view === "raw" && state.rawGraph) {
+      state.rawGraph.show();
+      state.rawGraph.setSelected(state.selectedId);
+    }
+    // Mermaid is rendered on first request only -- it is a projection, and an
+    // expensive one on large graphs.
+    if (view === "flow" && !state.flowRendered) {
+      state.flowRendered = true;
+      renderDiagram();
+    }
+  }
+
+  if (rawButton) rawButton.addEventListener("click", () => setView("raw"));
+  if (flowButton) flowButton.addEventListener("click", () => setView("flow"));
 
   // --- Diagram -------------------------------------------------------
 
@@ -524,7 +565,23 @@
       state.counts = graph.counts;
       statusEl.textContent = `${graph.nodes.length} nodes, ${graph.edges.length} edges`;
       renderSidebar(graph.nodes, graph.counts);
-      await renderDiagram();
+
+      if (window.AriadneRawGraph) {
+        state.rawGraph = window.AriadneRawGraph.create({
+          container: document.getElementById("raw-container"),
+          legend: document.getElementById("raw-legend"),
+          onSelect: selectNode,
+        });
+        state.rawGraph.setGraph(graph);
+      }
+
+      let view = "raw";
+      try {
+        view = sessionStorage.getItem("ariadne.view") || "raw";
+      } catch (error) {
+        view = "raw";
+      }
+      setView(view === "flow" ? "flow" : "raw");
     } catch (error) {
       statusEl.textContent = `failed to load graph: ${error.message}`;
     }

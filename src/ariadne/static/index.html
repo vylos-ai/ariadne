@@ -18,11 +18,24 @@
       </header>
       <nav id="sidebar" aria-label="Nodes by type"></nav>
       <main id="diagram-pane">
-        <div id="diagram-toolbar" role="group" aria-label="Diagram zoom">
-          <button id="zoom-100" type="button" aria-pressed="true">100%</button>
-          <button id="zoom-fit" type="button" aria-pressed="false">Fit</button>
+        <!-- The graph is the source of truth; every diagram is a projection
+             (CLAUDE.md). Raw graph is therefore the default, and the mermaid
+             process flow is one explicitly-chosen view among several. -->
+        <div id="view-switcher" role="group" aria-label="Diagram view">
+          <button id="view-raw" type="button" aria-pressed="true">Raw graph</button>
+          <button id="view-flow" type="button" aria-pressed="false">Process flow</button>
         </div>
-        <div id="mermaid-container"></div>
+        <section id="raw-view" aria-label="Raw graph">
+          <div id="raw-container"></div>
+          <div id="raw-legend" aria-label="Type visibility"></div>
+        </section>
+        <section id="flow-view" aria-label="Process flow" hidden>
+          <div id="diagram-toolbar" role="group" aria-label="Diagram zoom">
+            <button id="zoom-100" type="button" aria-pressed="true">100%</button>
+            <button id="zoom-fit" type="button" aria-pressed="false">Fit</button>
+          </div>
+          <div id="mermaid-container"></div>
+        </section>
       </main>
       <aside id="detail-pane">
         <p class="empty-state">Select a node to see its details and evidence.</p>
@@ -31,6 +44,7 @@
 
     <!-- Vendored locally -- no CDN, this must work with no internet. -->
     <script src="/static/vendor/mermaid.min.js"></script>
+    <script src="/static/graph.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

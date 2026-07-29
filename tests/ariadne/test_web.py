@@ -1,18 +1,21 @@
 """Tests for the read-only web API (task 0025).
 
-Backend-neutrality is asserted by parametrizing over an ``InMemoryGraphStore``
-loaded from the gold fixture ``.json`` and a ``SqliteGraphStore`` populated
-from the same fixture -- mirroring the parametrized fixture in
-``test_graph_store.py``. The app must behave identically regardless of which
-``GraphStore`` implementation it was built with.
+Backend-neutrality is asserted by parametrizing over every suffix
+``graph_store.open_store`` accepts -- ``.json`` (``InMemoryGraphStore``) and
+``.db``/``.sqlite`` (``SqliteGraphStore``) -- all loaded from the same gold
+fixture. The app must behave identically regardless of which ``GraphStore``
+implementation it was built with.
 """
 
+import json
+import re
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, open_store
+from ariadne.schema import EDGE_TYPES, NODE_TYPES
 from ariadne.sqlite_store import SqliteGraphStore
 from ariadne.web import build_app
 
@@ -26,22 +29,26 @@ def _gold_memory_store() -> InMemoryGraphStore:
     return store
 
 
-def _gold_sqlite_store(tmp_path) -> SqliteGraphStore:
+def _gold_store(tmp_path, suffix: str):
+    """Open a store at ``graph{suffix}`` in ``tmp_path``, loaded with the gold graph."""
+    path = tmp_path / f"graph{suffix}"
+    if suffix == ".json":
+        path.write_text(GOLD_GRAPH_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        return open_store(path)
+
     memory = _gold_memory_store()
-    sqlite_store = SqliteGraphStore(tmp_path / "graph.db")
+    store = open_store(path)
+    assert isinstance(store, SqliteGraphStore)
     for node in memory._nodes.values():
-        sqlite_store.add_node(node)
+        store.add_node(node)
     for edge in memory._edges:
-        sqlite_store.add_edge(edge)
-    return sqlite_store
+        store.add_edge(edge)
+    return store
 
 
-@pytest.fixture(params=["memory", "sqlite"])
+@pytest.fixture(params=[".json", ".db", ".sqlite"])
 def client(request, tmp_path):
-    if request.param == "memory":
-        store = _gold_memory_store()
-    else:
-        store = _gold_sqlite_store(tmp_path)
+    store = _gold_store(tmp_path, request.param)
     app = build_app(store)
     return TestClient(app)
 
@@ -61,6 +68,54 @@ def test_get_graph_returns_nodes_edges_and_counts(client):
     assert evidence_nodes
     assert process_nodes
     assert all(n["type"] == "Evidence" for n in evidence_nodes)
+
+
+def test_get_graph_returns_the_complete_node_and_edge_set(client):
+    # The raw graph view (task 0027) draws whatever this endpoint returns, so
+    # anything missing here is invisible in the UI. Compare against the gold
+    # fixture itself rather than re-deriving the expectation from the store.
+    gold = json.loads(GOLD_GRAPH_PATH.read_text(encoding="utf-8"))
+    body = client.get("/api/graph").json()
+
+    assert {n["id"] for n in body["nodes"]} == {n["id"] for n in gold["nodes"]}
+    assert {(e["type"], e["source"], e["target"]) for e in body["edges"]} == {
+        (e["type"], e["source"], e["target"]) for e in gold["edges"]
+    }
+    assert len(body["nodes"]) == len(gold["nodes"])
+    assert len(body["edges"]) == len(gold["edges"])
+
+
+def test_get_graph_covers_every_node_and_edge_type_in_the_gold_graph(client):
+    # to_mermaid deliberately projects only process content, dropping Policy,
+    # Evidence, depends_on and escalates_to. The API must not: the raw view
+    # exists precisely to show the four node types and two edge types the
+    # process-flow projection hides.
+    gold = json.loads(GOLD_GRAPH_PATH.read_text(encoding="utf-8"))
+    gold_node_types = {n["type"] for n in gold["nodes"]}
+    gold_edge_types = {e["type"] for e in gold["edges"]}
+    assert gold_node_types <= NODE_TYPES
+    assert gold_edge_types <= EDGE_TYPES
+    # Guard the fixture itself: if it stops exercising the hidden-by-mermaid
+    # types, this test stops proving anything.
+    assert {"Policy", "Evidence", "Role", "System"} <= gold_node_types
+    assert {"depends_on", "escalates_to"} <= gold_edge_types
+
+    body = client.get("/api/graph").json()
+    assert {n["type"] for n in body["nodes"]} == gold_node_types
+    assert {e["type"] for e in body["edges"]} == gold_edge_types
+
+
+def test_get_graph_nodes_and_edges_carry_evidence_ids(client):
+    # Provenance is first-class (CLAUDE.md): the raw view flags evidence-less
+    # nodes, which it can only do if every node/edge ships evidence_ids.
+    body = client.get("/api/graph").json()
+
+    for node in body["nodes"]:
+        assert isinstance(node["evidence_ids"], list), node["id"]
+        assert node["label"]
+    for edge in body["edges"]:
+        assert isinstance(edge["evidence_ids"], list), edge
+        assert edge["source"] and edge["target"] and edge["type"]
 
 
 def test_get_node_returns_node_with_facts(client):
@@ -141,9 +196,54 @@ def test_root_serves_html_page(client):
     assert "/api/mermaid" in app_js
 
 
+def test_raw_graph_view_is_the_default_view(client):
+    # Task 0027: the graph is the source of truth, mermaid is one projection.
+    # The page must ship the raw-graph renderer and offer it as the default.
+    body = client.get("/").text
+    assert "/static/graph.js" in body
+    assert 'id="view-raw"' in body
+    assert 'id="view-flow"' in body
+    assert 'id="raw-container"' in body
+
+    graph_js = client.get("/static/graph.js")
+    assert graph_js.status_code == 200
+    assert "/api/graph" in graph_js.text
+
+
+def test_raw_graph_layout_is_deterministic(client):
+    # Reloading the same graph must give the same picture, otherwise the view
+    # is useless for comparing extraction runs.
+    graph_js = client.get("/static/graph.js").text
+    assert "Math.random" not in graph_js
+
+
+def test_raw_graph_view_makes_no_off_host_requests(client):
+    # No CDN, no build step: everything the raw view needs is served from
+    # here. The SVG namespace URI is a constant, not a fetch, and is the only
+    # absolute URL allowed to appear.
+    graph_js = client.get("/static/graph.js").text
+    urls = set(re.findall(r"https?://[^\s\"')]+", graph_js))
+    assert urls <= {"http://www.w3.org/2000/svg"}
+
+
+def test_raw_graph_view_styles_process_nodes(client):
+    # Without an explicit shape + colour pair a Process node renders as an
+    # unstyled default rectangle, indistinguishable from a ProcessStep.
+    graph_js = client.get("/static/graph.js").text
+    assert 'case "Process":' in graph_js
+
+    style_css = client.get("/static/style.css").text
+    # light and dark theme both, plus a node fill rule and a legend swatch
+    assert style_css.count("--rg-Process-bg:") == 2
+    assert style_css.count("--rg-Process-border:") == 2
+    assert ".rg-type-Process" in style_css
+    assert ".rg-swatch.rg-type-Process" in style_css
+
+
 def test_static_assets_are_served(client):
     for path in (
         "/static/app.js",
+        "/static/graph.js",
         "/static/style.css",
         "/static/vendor/mermaid.min.js",
     ):
