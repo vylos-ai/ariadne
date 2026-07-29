@@ -1,6 +1,10 @@
 """Tests for the extraction pipeline: source doc -> evidence-grounded graph."""
 
+import json
+
 from pathlib import Path
+
+import pytest
 
 from ariadne.extraction import FakeExtractionProvider
 from ariadne.graph_store import InMemoryGraphStore
@@ -21,7 +25,7 @@ def test_source_document_becomes_evidence_node(tmp_path):
     source = _write_source(tmp_path)
     output_dir = tmp_path / "out"
 
-    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider())
+    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider()).store
 
     evidence_nodes = store.by_type(NodeType.EVIDENCE)
     source_evidence = [
@@ -35,7 +39,7 @@ def test_every_extracted_edge_references_source_evidence(tmp_path):
     source = _write_source(tmp_path)
     output_dir = tmp_path / "out"
 
-    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider())
+    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider()).store
 
     evidence_id = [
         n.id
@@ -142,7 +146,9 @@ def test_custom_payload_is_respected(tmp_path):
         ],
     }
 
-    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider(payload))
+    store = run_extraction_pipeline(
+        source, output_dir, FakeExtractionProvider(payload)
+    ).store
 
     owned_by_edges = store.by_type(EdgeType.OWNED_BY)
     assert len(owned_by_edges) == 1
@@ -163,7 +169,7 @@ def test_multiple_sources_each_get_own_evidence_node(tmp_path):
 
     store = run_extraction_pipeline(
         [source_a, source_b], output_dir, FakeExtractionProvider()
-    )
+    ).store
 
     evidence_nodes = store.by_type(NodeType.EVIDENCE)
     source_evidence = [
@@ -220,7 +226,7 @@ def test_duplicate_node_ids_across_sources_do_not_collide(tmp_path):
         [_payload("Support (from A)"), _payload("Support (from B)")]
     )
 
-    store = run_extraction_pipeline([source_a, source_b], output_dir, provider)
+    store = run_extraction_pipeline([source_a, source_b], output_dir, provider).store
 
     role_nodes = [
         n
@@ -241,7 +247,278 @@ def test_merged_multi_source_graph_passes_validation(tmp_path):
 
     store = run_extraction_pipeline(
         [source_a, source_b], output_dir, FakeExtractionProvider()
-    )
+    ).store
 
     violations = validate(store)
     assert violations == []
+
+
+# --- batch ingestion: shape independence, idempotency, resumption (0036) ---
+
+
+class _RecordingProvider:
+    """Fake provider that records the texts it saw and can fail on demand."""
+
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.seen: list[str] = []
+        self._fail_on = fail_on
+
+    def extract(self, text):
+        self.seen.append(text)
+        if self._fail_on is not None and self._fail_on in text:
+            raise RuntimeError("provider exploded")
+        return FakeExtractionProvider().extract(text)
+
+
+def _write_corpus(tmp_path: Path, count: int = 3) -> list[Path]:
+    paths = []
+    for index in range(count):
+        path = tmp_path / f"doc{index}.txt"
+        path.write_text(f"Document {index} about returns.")
+        paths.append(path)
+    return paths
+
+
+def _graph_signature(graph_path: Path):
+    data = json.loads(Path(graph_path).read_text())
+    nodes = sorted(
+        (n["id"], n["type"], json.dumps(n["properties"], sort_keys=True))
+        for n in data["nodes"]
+    )
+    edges = sorted(
+        (e["type"], e["source"], e["target"], tuple(sorted(e["evidence_ids"])))
+        for e in data["edges"]
+    )
+    return nodes, edges
+
+
+def test_batch_shape_does_not_change_the_graph(tmp_path):
+    sources = _write_corpus(tmp_path)
+
+    one_run = tmp_path / "one"
+    run_extraction_pipeline(sources, one_run, _RecordingProvider())
+
+    two_runs = tmp_path / "two"
+    run_extraction_pipeline(sources[:2], two_runs, _RecordingProvider())
+    run_extraction_pipeline(sources[2:], two_runs, _RecordingProvider())
+
+    one_at_a_time = tmp_path / "single"
+    for source in sources:
+        run_extraction_pipeline(source, one_at_a_time, _RecordingProvider())
+
+    assert _graph_signature(one_run / "graph.json") == _graph_signature(
+        two_runs / "graph.json"
+    )
+    assert _graph_signature(one_run / "graph.json") == _graph_signature(
+        one_at_a_time / "graph.json"
+    )
+
+
+def test_ids_are_namespaced_even_for_a_single_source(tmp_path):
+    source = _write_source(tmp_path)
+    output_dir = tmp_path / "out"
+
+    store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider()).store
+
+    steps = store.by_type(NodeType.PROCESS_STEP)
+    assert steps
+    # the provider emitted "step-1"; the stored id carries the source digest
+    assert all(step.id.endswith("-step-1") and step.id != "step-1" for step in steps)
+
+
+def test_already_ingested_document_is_skipped(tmp_path):
+    source = _write_source(tmp_path)
+    output_dir = tmp_path / "out"
+    provider = _RecordingProvider()
+
+    first = run_extraction_pipeline(source, output_dir, provider)
+    second = run_extraction_pipeline(source, output_dir, provider)
+
+    assert [Path(p) for p in first.ingested] == [source]
+    assert first.skipped == []
+    assert second.ingested == []
+    assert [Path(p) for p in second.skipped] == [source]
+    assert len(provider.seen) == 1  # the provider was not called twice
+
+
+def test_renamed_file_with_identical_content_is_skipped(tmp_path):
+    source = _write_source(tmp_path)
+    output_dir = tmp_path / "out"
+    provider = _RecordingProvider()
+    run_extraction_pipeline(source, output_dir, provider)
+
+    renamed = tmp_path / "renamed.txt"
+    renamed.write_text(SOURCE_TEXT)
+    result = run_extraction_pipeline(renamed, output_dir, provider)
+
+    assert [Path(p) for p in result.skipped] == [renamed]
+    assert len(provider.seen) == 1
+
+
+def test_edited_file_is_ingested_again(tmp_path):
+    source = _write_source(tmp_path)
+    output_dir = tmp_path / "out"
+    provider = _RecordingProvider()
+    run_extraction_pipeline(source, output_dir, provider)
+
+    source.write_text(SOURCE_TEXT + " Then we refund the customer.")
+    result = run_extraction_pipeline(source, output_dir, provider)
+
+    assert [Path(p) for p in result.ingested] == [source]
+    assert len(provider.seen) == 2
+
+
+def test_one_failing_document_does_not_abort_the_batch(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = run_extraction_pipeline(
+        sources, output_dir, _RecordingProvider(fail_on="Document 1")
+    )
+
+    assert [Path(p) for p in result.ingested] == [sources[0], sources[2]]
+    assert [Path(p) for p, _ in result.failed] == [sources[1]]
+    assert "provider exploded" in result.failed[0][1]
+
+
+def test_documents_are_committed_as_they_complete(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    run_extraction_pipeline(
+        sources, output_dir, _RecordingProvider(fail_on="Document 2")
+    )
+
+    # docs 0 and 1 are on disk even though doc 2 blew up
+    graph = json.loads((output_dir / "graph.json").read_text())
+    ingested_sources = {
+        n["properties"]["source"]
+        for n in graph["nodes"]
+        if n["type"] == "Evidence" and "source" in n["properties"]
+    }
+    assert ingested_sources == {str(sources[0]), str(sources[1])}
+
+
+def test_an_interrupted_batch_resumes_without_redoing_finished_documents(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    crashing = _RecordingProvider(fail_on="Document 2")
+    run_extraction_pipeline(sources, output_dir, crashing)
+
+    resumed = _RecordingProvider()
+    result = run_extraction_pipeline(sources, output_dir, resumed)
+
+    assert [Path(p) for p in result.ingested] == [sources[2]]
+    assert [Path(p) for p in result.skipped] == [sources[0], sources[1]]
+    assert len(resumed.seen) == 1
+
+    complete = tmp_path / "complete"
+    run_extraction_pipeline(sources, complete, _RecordingProvider())
+    assert _graph_signature(output_dir / "graph.json") == _graph_signature(
+        complete / "graph.json"
+    )
+
+
+def test_a_partially_ingested_graph_is_not_reported_as_corrupt(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = run_extraction_pipeline(
+        sources, output_dir, _RecordingProvider(fail_on="Document 1")
+    )
+
+    assert result.failed
+    assert validate(result.store) == []
+
+
+def test_dry_run_reports_counts_without_calling_the_provider(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+    provider = _RecordingProvider()
+    run_extraction_pipeline(sources[:1], output_dir, provider)
+
+    result = run_extraction_pipeline(sources, output_dir, provider, dry_run=True)
+
+    assert [Path(p) for p in result.ingested] == [sources[1], sources[2]]
+    assert [Path(p) for p in result.skipped] == [sources[0]]
+    assert len(provider.seen) == 1  # only the real first run called out
+
+
+def test_dry_run_does_not_change_the_graph(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    run_extraction_pipeline(sources, output_dir, _RecordingProvider(), dry_run=True)
+
+    assert not (output_dir / "graph.json").exists()
+
+
+def test_progress_is_printed_per_document(tmp_path, capsys):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+
+    run_extraction_pipeline(sources, output_dir, _RecordingProvider())
+
+    out = capsys.readouterr().out
+    for source in sources:
+        assert source.name in out
+
+
+def test_vault_is_rendered_once_per_batch(tmp_path, monkeypatch):
+    import ariadne.pipeline as pipeline
+
+    calls = []
+    monkeypatch.setattr(
+        pipeline, "render_vault", lambda store, vault_dir: calls.append(vault_dir)
+    )
+
+    sources = _write_corpus(tmp_path)
+    run_extraction_pipeline(sources, tmp_path / "out", _RecordingProvider())
+
+    assert len(calls) == 1
+
+
+def test_batch_can_stream_into_a_sqlite_store(tmp_path):
+    sources = _write_corpus(tmp_path)
+    output_dir = tmp_path / "out"
+    graph_path = tmp_path / "graph.db"
+
+    result = run_extraction_pipeline(
+        sources, output_dir, _RecordingProvider(), graph_path=graph_path
+    )
+
+    assert graph_path.exists()
+    assert result.store.by_type(NodeType.EVIDENCE)
+
+    # and it is idempotent across processes: reopening skips everything
+    again = run_extraction_pipeline(
+        sources, output_dir, _RecordingProvider(), graph_path=graph_path
+    )
+    assert again.ingested == []
+    assert len(again.skipped) == 3
+
+
+def test_unreadable_source_is_recorded_as_a_failure(tmp_path):
+    sources = _write_corpus(tmp_path, count=1)
+    missing = tmp_path / "does-not-exist.txt"
+    output_dir = tmp_path / "out"
+
+    result = run_extraction_pipeline(
+        [*sources, missing], output_dir, _RecordingProvider()
+    )
+
+    assert [Path(p) for p in result.ingested] == sources
+    assert [Path(p) for p, _ in result.failed] == [missing]
+
+
+def test_rejects_an_unknown_graph_path_suffix(tmp_path):
+    source = _write_source(tmp_path)
+
+    with pytest.raises(ValueError):
+        run_extraction_pipeline(
+            source,
+            tmp_path / "out",
+            FakeExtractionProvider(),
+            graph_path=tmp_path / "graph.txt",
+        )

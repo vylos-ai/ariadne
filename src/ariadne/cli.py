@@ -3,6 +3,7 @@
 import argparse
 import sys
 
+from datetime import date
 from pathlib import Path
 
 import uvicorn
@@ -13,12 +14,13 @@ from ariadne.extraction import ExtractionProvider, PydanticAIExtractionProvider
 from ariadne.graph_store import open_store
 from ariadne.llm import configure_observability
 from ariadne.mcp_server import build_server
+from ariadne import migrations
 from ariadne.pipeline import run_extraction_pipeline
 from ariadne.query import describe, find_nodes, path, walk, what_happens
 from ariadne.resolution import PydanticAIAdjudicator, resolve
 from ariadne.schema import EdgeType
 from ariadne.validation import validate
-from ariadne.vault import render_vault
+from ariadne.vault import append_log_entry, graph_counts, render_vault
 from ariadne.web import build_app
 
 SUBCOMMANDS = (
@@ -30,6 +32,7 @@ SUBCOMMANDS = (
     "export",
     "mcp",
     "serve",
+    "upgrade",
 )
 QUERY_KINDS = ("find", "describe", "walk", "path", "what-happens")
 
@@ -43,11 +46,47 @@ def _default_provider() -> ExtractionProvider:
     return PydanticAIExtractionProvider()
 
 
+def _today() -> str:
+    """Today's date, injected into vault log entries. A seam for tests."""
+    return date.today().isoformat()
+
+
 def _extract(args: argparse.Namespace) -> int:
-    provider = _default_provider()
-    run_extraction_pipeline(args.sources, args.output_dir, provider)
-    print(f"ariadne extract: wrote graph + vault to {args.output_dir}")
-    return 0
+    # A dry run must not need credentials, so the provider is built lazily.
+    provider = None if args.dry_run else _default_provider()
+    result = run_extraction_pipeline(
+        args.sources,
+        args.output_dir,
+        provider,
+        graph_path=args.graph,
+        dry_run=args.dry_run,
+    )
+
+    source_count = len(args.sources)
+    plural = "" if source_count == 1 else "s"
+
+    if args.dry_run:
+        print(
+            f"ariadne extract (dry run): {source_count} source{plural} -> "
+            f"{result.summary()}"
+        )
+        return 0
+
+    nodes, edges = graph_counts(result.store)
+    append_log_entry(
+        Path(args.output_dir) / "vault",
+        _today(),
+        "extract",
+        f"{source_count} source{plural} -> {result.summary()}, "
+        f"{nodes} nodes, {edges} edges",
+    )
+
+    print(
+        f"ariadne extract: {result.summary()}; wrote graph + vault to {args.output_dir}"
+    )
+    for source_path, error in result.failed:
+        print(f"  failed: {source_path}: {error}", file=sys.stderr)
+    return 1 if result.failed else 0
 
 
 def _eval(args: argparse.Namespace) -> int:
@@ -79,6 +118,15 @@ def _resolve(args: argparse.Namespace) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     resolved.save(output_dir / "graph.json")
     render_vault(resolved, output_dir / "vault")
+
+    before_nodes, _ = graph_counts(store)
+    nodes, edges = graph_counts(resolved)
+    append_log_entry(
+        output_dir / "vault",
+        _today(),
+        "resolve",
+        f"{args.graph} -> {nodes} nodes, {edges} edges, {before_nodes - nodes} merged",
+    )
 
     print(f"ariadne resolve: wrote resolved graph + vault to {output_dir}")
     return 0
@@ -165,6 +213,20 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _upgrade(args: argparse.Namespace) -> int:
+    path = Path(args.graph)
+    if path.suffix not in (".db", ".sqlite"):
+        print(
+            f"cannot upgrade {path}: only .db/.sqlite stores carry a schema "
+            "version (.json graphs have no schema to migrate)",
+            file=sys.stderr,
+        )
+        return 1
+    migrations.upgrade(path)
+    print(f"{path} is at schema revision {migrations.head_revision()}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ariadne")
     subparsers = parser.add_subparsers(dest="command")
@@ -179,6 +241,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         default="output",
         help="Directory to write graph.json and the vault/ into (default: output)",
+    )
+    extract_parser.add_argument(
+        "--graph",
+        default=None,
+        help=(
+            "Graph store to ingest into (.json, .db, or .sqlite); "
+            "default: <output-dir>/graph.json"
+        ),
+    )
+    extract_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be ingested vs skipped, without calling the provider",
     )
     extract_parser.set_defaults(func=_extract)
 
@@ -267,6 +342,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=8000, help="Port to bind (default: 8000)"
     )
     serve_parser.set_defaults(func=_serve)
+
+    upgrade_parser = subparsers.add_parser(
+        "upgrade", help="Migrate a .db/.sqlite graph store to the current schema"
+    )
+    upgrade_parser.add_argument("graph", help="Path to a graph store (.db or .sqlite)")
+    upgrade_parser.set_defaults(func=_upgrade)
 
     return parser
 

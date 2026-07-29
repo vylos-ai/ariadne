@@ -101,13 +101,16 @@ class InMemoryGraphStore:
         self._edges = [edge_from_dict(e) for e in data.get("edges", [])]
 
 
-def open_store(path: str | Path) -> GraphStore:
+def open_store(path: str | Path, create: bool = False) -> GraphStore:
     """Open a ``GraphStore`` backend inferred from ``path``'s suffix.
 
     ``.db`` / ``.sqlite`` opens (and creates, if missing) a ``SqliteGraphStore``
     at that path. ``.json`` opens an ``InMemoryGraphStore`` and loads it from
-    that file. Any other suffix raises ``ValueError`` naming the supported
-    suffixes rather than silently guessing a backend.
+    that file; a missing file raises ``FileNotFoundError`` unless ``create``
+    is set, in which case an empty store is returned -- writers (ingestion)
+    want a graph that may not exist yet, readers want a typo to fail loudly.
+    Any other suffix raises ``ValueError`` naming the supported suffixes
+    rather than silently guessing a backend.
     """
     # Imported locally to avoid a circular import: sqlite_store.py imports
     # from this module at top level.
@@ -118,7 +121,8 @@ def open_store(path: str | Path) -> GraphStore:
         return SqliteGraphStore(path)
     if suffix == ".json":
         store = InMemoryGraphStore()
-        store.load(path)
+        if Path(path).exists() or not create:
+            store.load(path)
         return store
     raise ValueError(
         f"unrecognised graph store suffix {suffix!r} for {path!r} "

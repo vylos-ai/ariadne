@@ -13,6 +13,17 @@ whose ``evidence_ids`` reference that document's Evidence node. This keeps
 the run fully offline and deterministic (no network, no live LLM calls)
 while still producing a meaningful score against the gold standard, rather
 than an arbitrary canned payload unrelated to the fixtures.
+
+Note on the committed Phase 1 reference metrics: they used to be measured on
+an *implicitly resolved* graph. Extracted ids were only namespaced when a
+single pipeline call was handed more than one source, so the per-source runs
+here left ids un-namespaced and merging them collapsed cross-document
+duplicates for free. Task 0036 made namespacing unconditional (ids must not
+depend on batch shape), so that accidental collapse is gone and the Phase 1
+reference now records the un-collapsed graph -- the same numbers as the
+Phase 2 *unresolved* reference. Nothing about extraction got worse;
+collapsing duplicates is ``resolve()``'s job, and the Phase 2 baseline below
+still measures it recovering the old scores.
 """
 
 from __future__ import annotations
@@ -94,21 +105,29 @@ def run_baseline(output_dir: str | Path) -> InMemoryGraphStore:
     """Run the offline recorded-payload pipeline over every Phase 0 source.
 
     Each source document is run through ``run_extraction_pipeline`` (its own
-    subdirectory under ``output_dir``, since the pipeline writes one
-    graph/vault per call) with a recorded, gold-derived provider, then the
-    resulting per-source graphs are merged into a single combined store.
+    subdirectory under ``output_dir``, so each call ingests exactly one
+    document) with a recorded, gold-derived provider, then the resulting
+    per-source graphs are merged into a single combined store.
+
+    Ids are namespaced per source (0036), so an entity described in two
+    documents lands here as two distinct nodes -- collapsing those is
+    ``resolve()``'s job, measured by the Phase 2 baseline below, not this
+    one's.
     """
     gold = _load_gold_dict()
     output_dir = Path(output_dir)
     merged = InMemoryGraphStore()
 
     for source_doc in SOURCE_DOCS:
-        payload = recorded_payload_for_source(gold, source_doc)
+        payload = _scope_node_evidence_to_source(
+            recorded_payload_for_source(gold, source_doc),
+            _GOLD_EVIDENCE_ID_BY_SOURCE[source_doc],
+        )
         provider = FakeExtractionProvider(payload)
         source_path = FIXTURES_DIR / source_doc
         source_store = run_extraction_pipeline(
             source_path, output_dir / source_path.stem, provider
-        )
+        ).store
         _merge_into(merged, source_store)
 
     return merged
@@ -163,13 +182,13 @@ def _scope_node_evidence_to_source(payload: dict, evidence_id: str) -> dict:
 
     The gold graph often lists several sources per node (an entity mentioned
     in more than one document). ``recorded_payload_for_source`` carries that
-    full gold evidence list straight through -- fine for the Phase 1 baseline
-    (one un-namespaced pipeline call per source, later merged), but not for a
-    *single* multi-source pipeline call: ids get namespaced per source (see
-    ``run_extraction_pipeline``), so a node here can't yet reference another
-    source's evidence node -- that node isn't part of this source's id map --
+    full gold evidence list straight through, which no longer survives the
+    pipeline: ids are namespaced per source unconditionally (see
+    ``run_extraction_pipeline``), so a node here cannot reference another
+    source's evidence node -- that node is not part of this source's id map --
     without the reference dangling. Scoping to this source's own evidence id
-    keeps every reference resolvable within the merged graph.
+    keeps every reference resolvable within the merged graph. Both baselines
+    need this; only the batch shape differs between them.
     """
     nodes = []
     for node in payload["nodes"]:
@@ -238,7 +257,7 @@ def run_baseline_phase2(output_dir: str | Path) -> InMemoryGraphStore:
         for source_path in source_paths
     }
     provider = _RecordedMultiSourceProvider(payload_by_text)
-    return run_extraction_pipeline(source_paths, output_dir, provider)
+    return run_extraction_pipeline(source_paths, output_dir, provider).store
 
 
 @dataclass

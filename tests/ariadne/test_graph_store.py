@@ -246,6 +246,20 @@ def test_open_store_db_suffix_opens_sqlite_store(tmp_path, suffix):
     store.close()
 
 
+def test_open_store_json_creates_an_empty_store_when_asked_to(tmp_path):
+    path = tmp_path / "graph.json"
+
+    store = open_store(path, create=True)
+
+    assert isinstance(store, InMemoryGraphStore)
+    assert store.by_type(NodeType.PROCESS_STEP) == []
+
+
+def test_open_store_json_raises_for_a_missing_file_by_default(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        open_store(tmp_path / "graph.json")
+
+
 def test_open_store_rejects_unrecognised_suffix(tmp_path):
     path = tmp_path / "graph.txt"
 
