@@ -29,9 +29,13 @@ def parse_task(path: Path) -> dict:
     title_match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
     title = title_match.group(1).strip() if title_match else path.stem
 
+    # Task files are named NNNN-short-description.md; the prefix is the issue number
+    number_match = re.match(r"(\d+)-", path.name)
+
     return {
         "file": path.name,
         "title": title,
+        "number": number_match.group(1) if number_match else "",
         "status": frontmatter.get("status", "backlog"),
         "priority": frontmatter.get("priority", "medium"),
         "owner": frontmatter.get("owner", "") or "",
@@ -61,9 +65,15 @@ def relative_time(mtime: float, now: float) -> str:
     return f"{elapsed // 3600}h ago"
 
 
+def ticking_tasks(tasks: list[dict]) -> list[dict]:
+    """Tasks whose card shows a live elapsed-time line and needs repainting each tick."""
+    return [t for t in tasks if t["status"] in OWNER_STATUSES and t["owner"]]
+
+
 def format_card(task: dict, now: float) -> str:
     """Return a task card's display text, with an owner line for active tasks."""
-    base = f"[{task['priority']}] {task['title']}"
+    number = f"#{task['number']} " if task.get("number") else ""
+    base = f"{number}[{task['priority']}] {task['title']}"
     if task["status"] in OWNER_STATUSES and task["owner"]:
         return f"{base}\n🤖 {task['owner']} · {relative_time(task['mtime'], now)}"
     return base
@@ -227,29 +237,33 @@ def main():
         def refresh_board(self) -> None:
             new_tasks = parse_all_tasks(tasks_dir)
             diff = diff_boards(self.tasks, new_tasks)
-            if not (diff["added"] or diff["removed"] or diff["changed"]):
-                return
 
-            old_by_file = {t["file"]: t for t in self.tasks}
-            new_by_file = {t["file"]: t for t in new_tasks}
-            _, unknown = group_by_status(new_tasks)
-            _warn_unknown(unknown)
+            if diff["added"] or diff["removed"] or diff["changed"]:
+                old_by_file = {t["file"]: t for t in self.tasks}
+                new_by_file = {t["file"]: t for t in new_tasks}
+                _, unknown = group_by_status(new_tasks)
+                _warn_unknown(unknown)
 
-            for file in diff["removed"]:
-                self._remove_card(file)
-
-            for file in diff["added"]:
-                self._mount_card(new_by_file[file])
-
-            for file in diff["changed"]:
-                old, new = old_by_file[file], new_by_file[file]
-                if old["status"] != new["status"]:
+                for file in diff["removed"]:
                     self._remove_card(file)
-                    self._mount_card(new, moved=True)
-                else:
-                    self._update_card(new)
 
-            self.tasks = new_tasks
+                for file in diff["added"]:
+                    self._mount_card(new_by_file[file])
+
+                for file in diff["changed"]:
+                    old, new = old_by_file[file], new_by_file[file]
+                    if old["status"] != new["status"]:
+                        self._remove_card(file)
+                        self._mount_card(new, moved=True)
+                    else:
+                        self._update_card(new)
+
+                self.tasks = new_tasks
+
+            # Elapsed time advances with the clock, not with file changes — repaint
+            # every tick, or the counter stays frozen at the "0s ago" it was born with.
+            for task in ticking_tasks(self.tasks):
+                self._update_card(task)
 
         def _remove_card(self, file: str) -> None:
             try:

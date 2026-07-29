@@ -10,6 +10,7 @@ from scripts.kanban import (
     parse_task,
     relative_time,
     render_simple,
+    ticking_tasks,
 )
 
 
@@ -207,6 +208,36 @@ def test_parse_task_owner_defaults_empty(tmp_path):
     assert task["owner"] == ""
 
 
+def test_parse_task_extracts_number_from_filename(tmp_path):
+    p = _write_task(
+        tmp_path,
+        "0042-numbered.md",
+        """\
+        ---
+        status: todo
+        ---
+
+        # Numbered task
+        """,
+    )
+    assert parse_task(p)["number"] == "0042"
+
+
+def test_parse_task_number_empty_without_numeric_prefix(tmp_path):
+    p = _write_task(
+        tmp_path,
+        "notes.md",
+        """\
+        ---
+        status: todo
+        ---
+
+        # Unnumbered task
+        """,
+    )
+    assert parse_task(p)["number"] == ""
+
+
 def test_parse_task_includes_mtime(tmp_path):
     p = _write_task(
         tmp_path,
@@ -256,6 +287,7 @@ def _task(**overrides):
         "status": "todo",
         "priority": "high",
         "owner": "",
+        "number": "0001",
         "mtime": 1000.0,
     }
     base.update(overrides)
@@ -264,6 +296,11 @@ def _task(**overrides):
 
 def test_format_card_base_line():
     card = format_card(_task(), now=1000.0)
+    assert card == "#0001 [high] A task"
+
+
+def test_format_card_omits_number_when_absent():
+    card = format_card(_task(number=""), now=1000.0)
     assert card == "[high] A task"
 
 
@@ -271,24 +308,67 @@ def test_format_card_appends_owner_for_in_progress():
     card = format_card(
         _task(status="in-progress", owner="tdd", mtime=1000.0), now=1012.0
     )
-    assert card == "[high] A task\n🤖 tdd · 12s ago"
+    assert card == "#0001 [high] A task\n🤖 tdd · 12s ago"
 
 
 def test_format_card_appends_owner_for_review():
     card = format_card(
         _task(status="review", owner="reviewer", mtime=1000.0), now=1000.0 + 180
     )
-    assert card == "[high] A task\n🤖 reviewer · 3m ago"
+    assert card == "#0001 [high] A task\n🤖 reviewer · 3m ago"
 
 
 def test_format_card_no_owner_line_when_owner_empty():
     card = format_card(_task(status="in-progress", owner=""), now=1012.0)
-    assert card == "[high] A task"
+    assert card == "#0001 [high] A task"
 
 
 def test_format_card_no_owner_line_for_todo_with_owner():
     card = format_card(_task(status="todo", owner="tdd"), now=1012.0)
-    assert card == "[high] A task"
+    assert card == "#0001 [high] A task"
+
+
+def test_format_card_elapsed_advances_with_clock():
+    """The elapsed line tracks wall-clock time, not changes to the task itself."""
+    task = _task(status="in-progress", owner="tdd", mtime=1000.0)
+    assert format_card(task, now=1000.0).endswith("0s ago")
+    assert format_card(task, now=1012.0).endswith("12s ago")
+
+
+# --- ticking_tasks ---
+
+
+def test_ticking_tasks_includes_owned_in_progress():
+    tasks = [_task(status="in-progress", owner="tdd")]
+    assert ticking_tasks(tasks) == tasks
+
+
+def test_ticking_tasks_includes_owned_review():
+    tasks = [_task(status="review", owner="reviewer")]
+    assert ticking_tasks(tasks) == tasks
+
+
+def test_ticking_tasks_excludes_inactive_statuses_with_owner():
+    tasks = [
+        _task(file="a.md", status="todo", owner="tdd"),
+        _task(file="b.md", status="done", owner="tdd"),
+        _task(file="c.md", status="backlog", owner="tdd"),
+    ]
+    assert ticking_tasks(tasks) == []
+
+
+def test_ticking_tasks_excludes_active_without_owner():
+    assert ticking_tasks([_task(status="in-progress", owner="")]) == []
+
+
+def test_ticking_tasks_empty_board():
+    assert ticking_tasks([]) == []
+
+
+def test_ticking_tasks_selects_only_active_from_mixed_board():
+    active = _task(file="b.md", status="review", owner="reviewer")
+    tasks = [_task(file="a.md", status="todo"), active, _task(file="c.md")]
+    assert ticking_tasks(tasks) == [active]
 
 
 # --- diff_boards ---
