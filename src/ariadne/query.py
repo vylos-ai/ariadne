@@ -16,7 +16,7 @@ from collections import deque
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from ariadne.eval import _all_edges, _all_nodes, _node_label
+from ariadne.eval import _node_label
 from ariadne.graph_store import GraphStore
 from ariadne.schema import Edge, EdgeType, Node
 
@@ -72,7 +72,7 @@ def find_nodes(store: GraphStore, text: str) -> list[ScoredNode]:
     """Fuzzy label lookup, ranked best-match first."""
     scored = [
         ScoredNode(node=node, score=_match_score(text, _node_label(node)))
-        for node in _all_nodes(store)
+        for node in store.all_nodes()
     ]
     scored = [s for s in scored if s.score >= _FIND_SCORE_THRESHOLD]
     scored.sort(key=lambda s: s.score, reverse=True)
@@ -182,7 +182,7 @@ def what_happens(store: GraphStore, node_id: str) -> list[NeighborFact]:
 
     while queue:
         current = queue.popleft()
-        for edge in _all_edges(store):
+        for edge in store.all_edges():
             if edge.source != current or edge.type not in _DOWNSTREAM_EDGE_TYPES:
                 continue
             if edge.target in visited:

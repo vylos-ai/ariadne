@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from ariadne.extraction import FakeExtractionProvider
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.pipeline import run_extraction_pipeline
 from ariadne.resolution import resolve
 from ariadne.schema import EdgeType, NodeType
@@ -86,7 +86,7 @@ def test_output_graph_loads_and_passes_provenance_checks(tmp_path):
     run_extraction_pipeline(source, output_dir, FakeExtractionProvider())
 
     loaded = InMemoryGraphStore()
-    loaded.load(output_dir / "graph.json")
+    load_graph(loaded, output_dir / "graph.json")
 
     for edge_type in EdgeType:
         for edge in loaded.by_type(edge_type):

@@ -75,7 +75,7 @@ def render_index(store: GraphStore) -> str:
     the same two signals the web UI does -- ``Exception`` nodes (the deviations
     from the happy path) and nodes with no evidence backing them.
     """
-    nodes = _all_nodes(store)
+    nodes = _sorted_nodes(store)
     lines = [
         "# Vault index",
         "",
@@ -133,7 +133,7 @@ def append_log_entry(
 def graph_counts(store: GraphStore) -> tuple[int, int]:
     """Return ``(node_count, edge_count)`` for ``store``."""
     edge_count = sum(len(store.by_type(edge_type)) for edge_type in EdgeType)
-    return len(_all_nodes(store)), edge_count
+    return len(_sorted_nodes(store)), edge_count
 
 
 def render_vault(store: GraphStore, vault_dir: str | Path) -> None:
@@ -144,17 +144,15 @@ def render_vault(store: GraphStore, vault_dir: str | Path) -> None:
     """
     vault_dir = Path(vault_dir)
     vault_dir.mkdir(parents=True, exist_ok=True)
-    for node in _all_nodes(store):
+    for node in _sorted_nodes(store):
         text = render_node(node, store)
         (vault_dir / f"{node.id}.md").write_text(text)
     (vault_dir / INDEX_FILENAME).write_text(render_index(store))
 
 
-def _all_nodes(store: GraphStore) -> list[Node]:
-    nodes: list[Node] = []
-    for node_type in NodeType:
-        nodes.extend(store.by_type(node_type))
-    return sorted(nodes, key=lambda n: n.id)
+def _sorted_nodes(store: GraphStore) -> list[Node]:
+    """Every node, ordered by id -- vault output must be stable to stay diffable."""
+    return sorted(store.all_nodes(), key=lambda n: n.id)
 
 
 def parse_vault_file(path: str | Path) -> dict:

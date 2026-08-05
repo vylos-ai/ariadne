@@ -8,7 +8,7 @@ raise.
 
 from pathlib import Path
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.query import describe, find_nodes, path, walk, what_happens
 from ariadne.schema import EdgeType
 
@@ -18,7 +18,7 @@ GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
 
 def _gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 

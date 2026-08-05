@@ -10,7 +10,7 @@ references that resolve to a node that isn't an ``Evidence`` node.
 
 from pathlib import Path
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.schema import Edge, EdgeType, Node, NodeType
 from ariadne.validation import validate
 
@@ -20,7 +20,7 @@ GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
 
 def _load_gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 

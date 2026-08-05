@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.mcp_server import build_server
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
@@ -21,7 +21,7 @@ EXPECTED_TOOL_NAMES = {"find_nodes", "describe", "walk", "path", "what_happens"}
 
 def _gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 

@@ -10,7 +10,7 @@ import pytest
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, dump_graph
 from ariadne.resolution import (
     AMBIGUITY_FLOOR,
     FakeAdjudicator,
@@ -176,8 +176,8 @@ def test_resolve_is_deterministic(tmp_path):
 
     path1 = tmp_path / "one.json"
     path2 = tmp_path / "two.json"
-    resolve(store).save(path1)
-    resolve(store).save(path2)
+    dump_graph(resolve(store), path1)
+    dump_graph(resolve(store), path2)
 
     assert path1.read_text() == path2.read_text()
 

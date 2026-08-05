@@ -1,6 +1,15 @@
+import json
+
 import pytest
 
-from ariadne.graph_store import GraphStore, InMemoryGraphStore, open_store
+from ariadne.baseline import GOLD_GRAPH_PATH
+from ariadne.graph_store import (
+    GraphStore,
+    InMemoryGraphStore,
+    dump_graph,
+    load_graph,
+    open_store,
+)
 from ariadne.schema import Edge, EdgeType, Node, NodeType
 from ariadne.sqlite_store import SqliteGraphStore
 
@@ -172,7 +181,42 @@ def test_by_type_filters_edges(store):
     assert store.by_type(EdgeType.REQUIRES) == []
 
 
-def test_save_and_load_round_trips_with_no_data_loss(store, tmp_path):
+def test_all_nodes_returns_every_node_regardless_of_type(store):
+    step = _step("step-1", "Receive return request")
+    role = _role("role-1", "Warehouse Clerk")
+    store.add_node(step)
+    store.add_node(role)
+
+    assert sorted(store.all_nodes(), key=lambda n: n.id) == [role, step]
+
+
+def test_all_edges_returns_every_edge_regardless_of_type(store):
+    store.add_node(_step("step-1", "Receive return request"))
+    store.add_node(_role("role-1", "Warehouse Clerk"))
+    owned = Edge(
+        type=EdgeType.OWNED_BY,
+        source="step-1",
+        target="role-1",
+        evidence_ids=["evidence-1"],
+    )
+    requires = Edge(
+        type=EdgeType.REQUIRES,
+        source="step-1",
+        target="role-1",
+        evidence_ids=["evidence-1"],
+    )
+    store.add_edge(owned)
+    store.add_edge(requires)
+
+    assert sorted(store.all_edges(), key=lambda e: e.type.value) == [owned, requires]
+
+
+def test_all_nodes_and_all_edges_are_empty_for_an_empty_store(store):
+    assert store.all_nodes() == []
+    assert store.all_edges() == []
+
+
+def test_dump_and_load_graph_round_trips_with_no_data_loss(store, tmp_path):
     step = _step("step-1", "Receive return request")
     role = _role("role-1", "Warehouse Clerk")
     store.add_node(step)
@@ -186,16 +230,45 @@ def test_save_and_load_round_trips_with_no_data_loss(store, tmp_path):
     store.add_edge(edge)
 
     path = tmp_path / "graph.json"
-    store.save(path)
+    dump_graph(store, path)
 
     restored = InMemoryGraphStore()
-    restored.load(path)
+    load_graph(restored, path)
 
     assert restored.get_node("step-1") == step
     assert restored.get_node("role-1") == role
     assert restored.neighbors("step-1") == [edge]
     assert restored.by_type(NodeType.PROCESS_STEP) == [step]
     assert restored.by_type(EdgeType.OWNED_BY) == [edge]
+
+
+def test_load_graph_replaces_any_existing_content(store, tmp_path):
+    store.add_node(_step("step-1", "Receive return request"))
+    path = tmp_path / "graph.json"
+    dump_graph(store, path)
+
+    target = InMemoryGraphStore()
+    target.add_node(_role("role-stale", "Should not survive"))
+    load_graph(target, path)
+
+    assert target.get_node("role-stale") is None
+    assert target.get_node("step-1") is not None
+
+
+def test_dump_graph_preserves_the_on_disk_json_format(tmp_path):
+    """The committed gold standard must survive a load/dump cycle byte-for-byte.
+
+    This is the check that protects every existing ``graph.json`` on disk --
+    the seam moved off the protocol, the format did not.
+    """
+    store = InMemoryGraphStore()
+    load_graph(store, GOLD_GRAPH_PATH)
+
+    path = tmp_path / "graph.json"
+    dump_graph(store, path)
+
+    assert json.loads(path.read_text()) == json.loads(GOLD_GRAPH_PATH.read_text())
+    assert path.read_text() == GOLD_GRAPH_PATH.read_text()
 
 
 def test_sqlite_store_persists_after_close_and_reopen(tmp_path):
@@ -228,7 +301,7 @@ def test_open_store_json_suffix_opens_in_memory_store_and_loads(tmp_path):
     step = _step("step-1", "Receive return request")
     seed = InMemoryGraphStore()
     seed.add_node(step)
-    seed.save(path)
+    dump_graph(seed, path)
 
     store = open_store(path)
 

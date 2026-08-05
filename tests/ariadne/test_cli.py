@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 
 import ariadne.cli as cli
 from ariadne.extraction import FakeExtractionProvider
-from ariadne.graph_store import open_store
+from ariadne.graph_store import load_graph, open_store
 from ariadne.schema import NodeType
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
@@ -475,7 +475,7 @@ def test_sqlite_and_json_backends_produce_byte_identical_cli_output(tmp_path, ca
     identically regardless of which GraphStore backend it's pointed at."""
     db_path = tmp_path / "gold_graph.db"
     store = open_store(db_path)
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     store.close()
 
     commands = [

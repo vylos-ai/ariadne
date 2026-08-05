@@ -8,7 +8,7 @@ from ariadne.eval import (
     format_report,
     grounding_coverage,
 )
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.schema import Edge, EdgeType, Node, NodeType
 
 GOLD_GRAPH_PATH = (
@@ -146,9 +146,9 @@ def test_grounding_coverage_is_1_when_store_is_empty():
 def test_gold_graph_against_itself_is_perfect():
     """Sanity check: feeding the gold graph as its own candidate must score 1.0/1.0."""
     gold = InMemoryGraphStore()
-    gold.load(GOLD_GRAPH_PATH)
+    load_graph(gold, GOLD_GRAPH_PATH)
     candidate = InMemoryGraphStore()
-    candidate.load(GOLD_GRAPH_PATH)
+    load_graph(candidate, GOLD_GRAPH_PATH)
 
     report = evaluate(candidate, gold)
 

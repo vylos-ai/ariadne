@@ -39,20 +39,6 @@ class Violation:
         return f"[{self.kind}] {self.subject}: {self.message}"
 
 
-def _all_nodes(graph: GraphStore) -> list:
-    nodes = []
-    for node_type in NodeType:
-        nodes.extend(graph.by_type(node_type))
-    return nodes
-
-
-def _all_edges(graph: GraphStore) -> list:
-    edges = []
-    for edge_type in EdgeType:
-        edges.extend(graph.by_type(edge_type))
-    return edges
-
-
 def _check_evidence_ids(
     graph: GraphStore, evidence_ids: list[str], subject: str
 ) -> list[Violation]:
@@ -127,10 +113,10 @@ def validate(graph: GraphStore) -> list[Violation]:
     """
     violations: list[Violation] = []
 
-    for node in _all_nodes(graph):
+    for node in graph.all_nodes():
         violations.extend(_check_evidence_ids(graph, node.evidence_ids, node.id))
 
-    for edge in _all_edges(graph):
+    for edge in graph.all_edges():
         subject = f"{edge.type.value} edge {edge.source} -> {edge.target}"
         if edge.type not in _EVIDENCE_EXEMPT_EDGE_TYPES and not edge.evidence_ids:
             violations.append(

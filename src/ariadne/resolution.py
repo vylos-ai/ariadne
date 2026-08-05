@@ -105,14 +105,6 @@ class PydanticAIAdjudicator:
         return result.output.same_entity
 
 
-def _all_nodes(store: InMemoryGraphStore) -> list[Node]:
-    return [node for type_ in NodeType for node in store.by_type(type_)]
-
-
-def _all_edges(store: InMemoryGraphStore) -> list[Edge]:
-    return [edge for type_ in EdgeType for edge in store.by_type(type_)]
-
-
 def _should_merge(
     node_a: Node,
     node_b: Node,
@@ -220,7 +212,7 @@ def resolve(
     merged if ``adjudicator`` confirms them; without one, ambiguous pairs
     are conservatively left unmerged.
     """
-    nodes = _all_nodes(store)
+    nodes = store.all_nodes()
     clusters = _cluster_nodes(nodes, adjudicator)
 
     id_map: dict[str, str] = {}
@@ -238,7 +230,7 @@ def resolve(
         resolved.add_node(node)
 
     merged_edges: dict[tuple[EdgeType, str, str], list[str]] = {}
-    for edge in _all_edges(store):
+    for edge in store.all_edges():
         new_source = id_map.get(edge.source, edge.source)
         new_target = id_map.get(edge.target, edge.target)
         new_evidence = [id_map.get(eid, eid) for eid in edge.evidence_ids]

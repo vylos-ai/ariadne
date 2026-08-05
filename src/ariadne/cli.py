@@ -11,7 +11,7 @@ import uvicorn
 from ariadne.eval import evaluate_paths, format_report
 from ariadne.export import to_mermaid
 from ariadne.extraction import ExtractionProvider, PydanticAIExtractionProvider
-from ariadne.graph_store import open_store
+from ariadne.graph_store import dump_graph, open_store
 from ariadne.llm import configure_observability
 from ariadne.mcp_server import build_server
 from ariadne import migrations
@@ -116,7 +116,7 @@ def _resolve(args: argparse.Namespace) -> int:
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    resolved.save(output_dir / "graph.json")
+    dump_graph(resolved, output_dir / "graph.json")
     render_vault(resolved, output_dir / "vault")
 
     before_nodes, _ = graph_counts(store)

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from ariadne.graph_store import InMemoryGraphStore, open_store
+from ariadne.graph_store import InMemoryGraphStore, load_graph, open_store
 from ariadne.schema import EDGE_TYPES, NODE_TYPES
 from ariadne.sqlite_store import SqliteGraphStore
 from ariadne.web import build_app
@@ -25,7 +25,7 @@ GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
 
 def _gold_memory_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 

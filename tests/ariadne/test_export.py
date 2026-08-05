@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ariadne.export import _sanitize_id, to_mermaid
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.schema import Node, NodeType
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
@@ -12,7 +12,7 @@ GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
 
 def _gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 

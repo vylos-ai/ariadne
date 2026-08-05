@@ -22,7 +22,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from ariadne.eval import _all_edges, _all_nodes, _node_label
+from ariadne.eval import _node_label
 from ariadne.export import to_mermaid
 from ariadne.graph_store import GraphStore
 from ariadne.query import NeighborFact, describe
@@ -60,8 +60,8 @@ def build_app(store: GraphStore) -> Starlette:
     """Build a read-only Starlette app exposing ``store`` as a JSON API."""
 
     async def get_graph(request: Request) -> JSONResponse:
-        nodes = _all_nodes(store)
-        edges = _all_edges(store)
+        nodes = store.all_nodes()
+        edges = store.all_edges()
         counts: dict[str, int] = {}
         for node in nodes:
             counts[node.type.value] = counts.get(node.type.value, 0) + 1

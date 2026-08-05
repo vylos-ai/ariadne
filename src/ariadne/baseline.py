@@ -34,10 +34,9 @@ from pathlib import Path
 
 from ariadne.eval import EvalReport, evaluate
 from ariadne.extraction import ExtractionResult, FakeExtractionProvider
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, dump_graph, load_graph
 from ariadne.pipeline import run_extraction_pipeline
 from ariadne.resolution import resolve
-from ariadne.schema import EdgeType, NodeType
 from ariadne.validation import Violation, validate
 from ariadne.vault import render_vault
 
@@ -63,7 +62,7 @@ def _load_gold_dict() -> dict:
 
 def load_gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 
@@ -93,12 +92,10 @@ def recorded_payload_for_source(gold: dict, source_doc: str) -> dict:
 
 
 def _merge_into(merged: InMemoryGraphStore, store: InMemoryGraphStore) -> None:
-    for node_type in NodeType:
-        for node in store.by_type(node_type):
-            merged.add_node(node)
-    for edge_type in EdgeType:
-        for edge in store.by_type(edge_type):
-            merged.add_edge(edge)
+    for node in store.all_nodes():
+        merged.add_node(node)
+    for edge in store.all_edges():
+        merged.add_edge(edge)
 
 
 def run_baseline(output_dir: str | Path) -> InMemoryGraphStore:
@@ -283,7 +280,7 @@ def evaluate_phase2_baseline(output_dir: str | Path) -> Phase2BaselineResult:
 
     resolved_dir = output_dir / "resolved"
     resolved_dir.mkdir(parents=True, exist_ok=True)
-    resolved.save(resolved_dir / "graph.json")
+    dump_graph(resolved, resolved_dir / "graph.json")
     render_vault(resolved, resolved_dir / "vault")
 
     gold = load_gold_store()

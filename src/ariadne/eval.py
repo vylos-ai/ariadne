@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.labels import _labels_match, _node_label
 from ariadne.schema import Edge, EdgeType, Node, NodeType
 
@@ -30,14 +30,6 @@ class EvalReport:
     node_metrics: PRF1
     edge_metrics: PRF1
     grounding: float
-
-
-def _all_nodes(store: InMemoryGraphStore) -> list[Node]:
-    return [node for type_ in NodeType for node in store.by_type(type_)]
-
-
-def _all_edges(store: InMemoryGraphStore) -> list[Edge]:
-    return [edge for type_ in EdgeType for edge in store.by_type(type_)]
 
 
 def _prf1(tp: int, fp: int, fn: int) -> PRF1:
@@ -115,10 +107,10 @@ def grounding_coverage(store: InMemoryGraphStore) -> float:
     """
     nodes = [
         node
-        for node in _all_nodes(store)
+        for node in store.all_nodes()
         if node.type != NodeType.EVIDENCE and node.properties
     ]
-    edges = [edge for edge in _all_edges(store) if edge.type != EdgeType.EVIDENCED_BY]
+    edges = [edge for edge in store.all_edges() if edge.type != EdgeType.EVIDENCED_BY]
 
     total = len(nodes) + len(edges)
     if total == 0:
@@ -132,13 +124,13 @@ def grounding_coverage(store: InMemoryGraphStore) -> float:
 
 def evaluate(candidate: InMemoryGraphStore, gold: InMemoryGraphStore) -> EvalReport:
     """Score ``candidate`` against ``gold``: node/edge P/R/F1 + grounding."""
-    candidate_nodes = _all_nodes(candidate)
-    gold_nodes = _all_nodes(gold)
+    candidate_nodes = candidate.all_nodes()
+    gold_nodes = gold.all_nodes()
     id_map, node_tp, node_fp, node_fn = _match_nodes(candidate_nodes, gold_nodes)
     node_metrics = _prf1(node_tp, node_fp, node_fn)
 
-    candidate_edges = _all_edges(candidate)
-    gold_edges = _all_edges(gold)
+    candidate_edges = candidate.all_edges()
+    gold_edges = gold.all_edges()
     edge_tp, edge_fp, edge_fn = _match_edges(candidate_edges, gold_edges, id_map)
     edge_metrics = _prf1(edge_tp, edge_fp, edge_fn)
 
@@ -152,9 +144,9 @@ def evaluate(candidate: InMemoryGraphStore, gold: InMemoryGraphStore) -> EvalRep
 def evaluate_paths(candidate_path: str | Path, gold_path: str | Path) -> EvalReport:
     """Load two graph JSON files and evaluate the first against the second."""
     candidate = InMemoryGraphStore()
-    candidate.load(candidate_path)
+    load_graph(candidate, candidate_path)
     gold = InMemoryGraphStore()
-    gold.load(gold_path)
+    load_graph(gold, gold_path)
     return evaluate(candidate, gold)
 
 

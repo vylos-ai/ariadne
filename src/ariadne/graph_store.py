@@ -46,9 +46,11 @@ class GraphStore(Protocol):
 
     def by_type(self, type_: NodeType | EdgeType) -> list[Node] | list[Edge]: ...
 
-    def save(self, path: str | Path) -> None: ...
+    def all_nodes(self) -> list[Node]: ...
 
-    def load(self, path: str | Path) -> None: ...
+    def all_edges(self) -> list[Edge]: ...
+
+    def clear(self) -> None: ...
 
 
 class InMemoryGraphStore:
@@ -88,17 +90,40 @@ class InMemoryGraphStore:
             return [node for node in self._nodes.values() if node.type == type_]
         return [edge for edge in self._edges if edge.type == type_]
 
-    def save(self, path: str | Path) -> None:
-        data = {
-            "nodes": [node_to_dict(node) for node in self._nodes.values()],
-            "edges": [edge_to_dict(edge) for edge in self._edges],
-        }
-        Path(path).write_text(json.dumps(data, indent=2))
+    def all_nodes(self) -> list[Node]:
+        return list(self._nodes.values())
 
-    def load(self, path: str | Path) -> None:
-        data = json.loads(Path(path).read_text())
-        self._nodes = {n["id"]: node_from_dict(n) for n in data.get("nodes", [])}
-        self._edges = [edge_from_dict(e) for e in data.get("edges", [])]
+    def all_edges(self) -> list[Edge]:
+        return list(self._edges)
+
+    def clear(self) -> None:
+        self._nodes.clear()
+        self._edges.clear()
+
+
+def dump_graph(store: GraphStore, path: str | Path) -> None:
+    """Write ``store``'s full contents to ``path`` as JSON.
+
+    Serialization is deliberately *not* a ``GraphStore`` method. It is one
+    format shared by every backend, so one implementation over ``all_nodes``/
+    ``all_edges`` serves them all -- including backends that have no file to
+    save to, for which ``save(path)`` never had a sensible meaning.
+    """
+    data = {
+        "nodes": [node_to_dict(node) for node in store.all_nodes()],
+        "edges": [edge_to_dict(edge) for edge in store.all_edges()],
+    }
+    Path(path).write_text(json.dumps(data, indent=2))
+
+
+def load_graph(store: GraphStore, path: str | Path) -> None:
+    """Replace ``store``'s contents with the graph serialized at ``path``."""
+    data = json.loads(Path(path).read_text())
+    store.clear()
+    for node_data in data.get("nodes", []):
+        store.add_node(node_from_dict(node_data))
+    for edge_data in data.get("edges", []):
+        store.add_edge(edge_from_dict(edge_data))
 
 
 def open_store(path: str | Path, create: bool = False) -> GraphStore:
@@ -122,7 +147,7 @@ def open_store(path: str | Path, create: bool = False) -> GraphStore:
     if suffix == ".json":
         store = InMemoryGraphStore()
         if Path(path).exists() or not create:
-            store.load(path)
+            load_graph(store, path)
         return store
     raise ValueError(
         f"unrecognised graph store suffix {suffix!r} for {path!r} "

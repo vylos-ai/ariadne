@@ -21,7 +21,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ariadne.extraction import ExtractionProvider
-from ariadne.graph_store import GraphStore, InMemoryGraphStore, open_store
+from ariadne.graph_store import (
+    GraphStore,
+    InMemoryGraphStore,
+    dump_graph,
+    open_store,
+)
 from ariadne.schema import Node, NodeType
 from ariadne.vault import render_vault
 
@@ -120,7 +125,7 @@ def _add_source_to_graph(
 def _commit(store: GraphStore, graph_path: Path) -> None:
     """Persist a just-completed document. Durable backends already are."""
     if isinstance(store, InMemoryGraphStore):
-        store.save(graph_path)
+        dump_graph(store, graph_path)
 
 
 def _already_ingested(store: GraphStore, source_path: Path) -> bool:

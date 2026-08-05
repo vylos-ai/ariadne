@@ -144,25 +144,18 @@ class SqliteGraphStore:
         query = select(edges).where(edges.c.type == type_.value).order_by(_ROWID)
         return self._edges_for(query)
 
-    def save(self, path: str | Path) -> None:
+    def all_nodes(self) -> list[Node]:
+        query = select(nodes).order_by(_ROWID)
         with self._engine.connect() as conn:
-            node_rows = conn.execute(select(nodes).order_by(_ROWID)).all()
-            edge_rows = conn.execute(select(edges).order_by(_ROWID)).all()
-        data = {
-            "nodes": [node_to_dict(self._node_from_row(row)) for row in node_rows],
-            "edges": [edge_to_dict(self._edge_from_row(row)) for row in edge_rows],
-        }
-        Path(path).write_text(json.dumps(data, indent=2))
+            return [self._node_from_row(row) for row in conn.execute(query)]
 
-    def load(self, path: str | Path) -> None:
-        data = json.loads(Path(path).read_text())
+    def all_edges(self) -> list[Edge]:
+        return self._edges_for(select(edges).order_by(_ROWID))
+
+    def clear(self) -> None:
         with self._engine.begin() as conn:
             conn.execute(delete(edges))
             conn.execute(delete(nodes))
-        for node_data in data.get("nodes", []):
-            self.add_node(node_from_dict(node_data))
-        for edge_data in data.get("edges", []):
-            self.add_edge(edge_from_dict(edge_data))
 
     def _edges_for(self, query) -> list[Edge]:
         with self._engine.connect() as conn:

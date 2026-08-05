@@ -9,7 +9,7 @@ renders to the committed reference vault.
 
 from pathlib import Path
 
-from ariadne.graph_store import InMemoryGraphStore
+from ariadne.graph_store import InMemoryGraphStore, load_graph
 from ariadne.schema import EdgeType, NodeType
 from ariadne.vault import render_node, render_vault
 
@@ -20,7 +20,7 @@ VAULT_DIR = FIXTURE_DIR / "vault"
 
 def _load_gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    store.load(GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_GRAPH_PATH)
     return store
 
 
