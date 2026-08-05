@@ -12,7 +12,7 @@ from app.ariadne.graph_store import (
 )
 from app.ariadne.neo4j_store import URI_SCHEMES, Neo4jGraphStore
 from app.ariadne.schema import Edge, EdgeType, Node, NodeType
-from tests.neo4j_fixtures import connected_store, uri_from_env
+from tests.neo4j_fixtures import connected_store, require_server, uri_from_env
 
 
 def _step(node_id: str, name: str) -> Node:
@@ -334,6 +334,7 @@ def test_open_store_json_suffix_opens_in_memory_store_and_loads(tmp_path):
 
 
 def test_open_store_bolt_uri_opens_neo4j_store():
+    require_server()
     store = open_store(uri_from_env())
 
     try:

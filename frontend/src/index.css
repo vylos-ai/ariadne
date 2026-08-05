@@ -1,0 +1,213 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Vylos brand fonts (vendored under public/assets/fonts — no CDN, no build step):
+   Superspace for the wordmark and headings, Anuphan for body copy. */
+@font-face {
+  font-family: "Superspace";
+  src: url("/assets/fonts/superspace-regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Superspace";
+  src: url("/assets/fonts/superspace-bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Anuphan";
+  src: url("/assets/fonts/anuphan-var.ttf") format("truetype");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@theme inline {
+  /* Neither brand face ships emoji, so both stacks keep the system emoji
+     fallbacks Tailwind's default sans stack provides. */
+  --font-sans:
+    "Anuphan", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol",
+    "Noto Color Emoji";
+  --font-display:
+    "Superspace", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-graph-process: var(--graph-process);
+  --color-graph-process-step: var(--graph-process-step);
+  --color-graph-decision: var(--graph-decision);
+  --color-graph-role: var(--graph-role);
+  --color-graph-system: var(--graph-system);
+  --color-graph-data-object: var(--graph-data-object);
+  --color-graph-exception: var(--graph-exception);
+  --color-graph-policy: var(--graph-policy);
+  --color-graph-evidence: var(--graph-evidence);
+  --color-graph-edge: var(--graph-edge);
+  --color-graph-dim: var(--graph-dim);
+  --color-graph-highlight: var(--graph-highlight);
+}
+
+/* Vylos palette: navy ink on cool light surfaces, Vylos blue as the primary,
+   orange reserved as the signal/marker accent (charts, highlights). */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(0.973 0.007 268.5);
+  --foreground: oklch(0.207 0.061 262.7);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.207 0.061 262.7);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.207 0.061 262.7);
+  --primary: oklch(0.456 0.209 262.1);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.961 0.013 266.7);
+  --secondary-foreground: oklch(0.207 0.061 262.7);
+  --muted: oklch(0.961 0.013 266.7);
+  --muted-foreground: oklch(0.566 0.042 267);
+  --accent: oklch(0.941 0.018 261.3);
+  --accent-foreground: oklch(0.394 0.176 261.8);
+  --destructive: oklch(0.525 0.191 29);
+  --border: oklch(0.918 0.02 264.5);
+  --input: oklch(0.865 0.034 263.6);
+  --ring: oklch(0.456 0.209 262.1);
+  --chart-1: oklch(0.456 0.209 262.1);
+  --chart-2: oklch(0.742 0.165 58.6);
+  --chart-3: oklch(0.703 0.155 264.8);
+  --chart-4: oklch(0.511 0.129 150.2);
+  --chart-5: oklch(0.394 0.176 261.8);
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.207 0.061 262.7);
+  --sidebar-primary: oklch(0.456 0.209 262.1);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.961 0.013 266.7);
+  --sidebar-accent-foreground: oklch(0.394 0.176 261.8);
+  --sidebar-border: oklch(0.918 0.02 264.5);
+  --sidebar-ring: oklch(0.456 0.209 262.1);
+
+  /* Process-graph node types (task 0044). One token per NodeType in
+     app/ariadne/schema.py, so the renderer never hardcodes a colour: the
+     three.js materials are built by resolving these against the live
+     computed style, which is what makes light/dark work at all. Hues are
+     spread far enough apart to stay distinguishable side by side; on the
+     light surfaces the lightness sits low so nodes read as ink, not pastel.
+     `Process` deliberately takes the Vylos primary — it is the container
+     every other node hangs off. */
+  --graph-process: oklch(0.456 0.209 262.1);
+  --graph-process-step: oklch(0.56 0.13 232);
+  --graph-decision: oklch(0.63 0.16 62);
+  --graph-role: oklch(0.53 0.13 152);
+  --graph-system: oklch(0.53 0.17 302);
+  --graph-data-object: oklch(0.55 0.1 192);
+  --graph-exception: oklch(0.55 0.19 27);
+  --graph-policy: oklch(0.55 0.16 342);
+  --graph-evidence: oklch(0.6 0.03 267);
+  --graph-edge: oklch(0.7 0.03 265);
+  /* What "de-emphasised" means: close enough to the background to recede,
+     far enough to still show the graph's shape. */
+  --graph-dim: oklch(0.9 0.012 266);
+  --graph-highlight: oklch(0.742 0.165 58.6);
+}
+
+.dark {
+  --background: oklch(0.167 0.04 263.4);
+  --foreground: oklch(0.954 0.016 262.8);
+  --card: oklch(0.207 0.054 266);
+  --card-foreground: oklch(0.954 0.016 262.8);
+  --popover: oklch(0.207 0.054 266);
+  --popover-foreground: oklch(0.954 0.016 262.8);
+  --primary: oklch(0.556 0.207 262.4);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.243 0.062 266);
+  --secondary-foreground: oklch(0.954 0.016 262.8);
+  --muted: oklch(0.243 0.062 266);
+  --muted-foreground: oklch(0.679 0.045 266.1);
+  --accent: oklch(0.288 0.067 265);
+  --accent-foreground: oklch(0.703 0.155 264.8);
+  --destructive: oklch(0.689 0.17 27.4);
+  --border: oklch(0.299 0.063 265.4);
+  --input: oklch(0.354 0.07 265.7);
+  --ring: oklch(0.703 0.155 264.8);
+  --chart-1: oklch(0.703 0.155 264.8);
+  --chart-2: oklch(0.766 0.152 61.5);
+  --chart-3: oklch(0.556 0.207 262.4);
+  --chart-4: oklch(0.735 0.15 153.7);
+  --chart-5: oklch(0.775 0.039 265.8);
+  --sidebar: oklch(0.207 0.054 266);
+  --sidebar-foreground: oklch(0.954 0.016 262.8);
+  --sidebar-primary: oklch(0.556 0.207 262.4);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.288 0.067 265);
+  --sidebar-accent-foreground: oklch(0.703 0.155 264.8);
+  --sidebar-border: oklch(0.299 0.063 265.4);
+  --sidebar-ring: oklch(0.703 0.155 264.8);
+
+  /* Same hues as light, lifted in lightness so they carry against the navy
+     background. Kept as a separate block rather than a filter so each type
+     stays legible on its own terms. */
+  --graph-process: oklch(0.65 0.19 262.4);
+  --graph-process-step: oklch(0.75 0.12 232);
+  --graph-decision: oklch(0.79 0.15 65);
+  --graph-role: oklch(0.75 0.14 153);
+  --graph-system: oklch(0.72 0.16 302);
+  --graph-data-object: oklch(0.78 0.1 192);
+  --graph-exception: oklch(0.7 0.17 27);
+  --graph-policy: oklch(0.73 0.15 342);
+  --graph-evidence: oklch(0.68 0.03 267);
+  --graph-edge: oklch(0.5 0.04 265);
+  --graph-dim: oklch(0.43 0.035 265);
+  --graph-highlight: oklch(0.766 0.152 61.5);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+}

@@ -1,27 +1,51 @@
-[project]
-name = "ariadne"
-version = "0.1.0"
-requires-python = ">=3.12"
-dependencies = [
-    "alembic>=1.13",
-    "logfire>=4.38.0",
-    "mcp>=1.28.1",
-    "pydantic-ai-slim[anthropic,openai]>=2.16.0",
-    "pyyaml",
-    "sqlalchemy>=2.0",
-    "starlette",
-    "textual",
-    "uvicorn",
-]
-
-[project.scripts]
-ariadne = "ariadne.cli:main"
+# Workspace root. The whole dependency set, and the `ariadne` CLI entry point,
+# live in backend/pyproject.toml -- this file is deliberately thin: workspace
+# membership, the `agents` tooling group, pytest paths and typos config.
+[tool.uv.workspace]
+members = ["backend"]
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "pytest",
+    "ruff",
+    "prek>=0.4.8,<1.0.0",
+    "zizmor>=1.25.2",
+]
 
+github-actions = [
+    "smokeshow >=0.5.0",
+]
+
+# Tooling for the agentic workflow (kanban board in scripts/kanban.py).
+# Kept as its own group so `uv sync --group agents` installs it standalone.
+agents = [
+    "pyyaml",
+    "textual",
+    "pytest",
+    "ruff",
+]
+
+# `agents` is a default group so `uv run pytest` at the root can still run
+# tests/test_kanban.py, which imports textual via scripts/kanban.py.
+[tool.uv]
+default-groups = ["dev", "agents"]
+
+# The repo-root tests (kanban tooling) plus Ariadne's transplanted domain suite.
+# The template's own backend tests are *not* here: they need a live Postgres and
+# the template's .env, and are run from backend/ via backend/scripts/test.sh.
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# backend/tests/api/routes/test_graph.py is named explicitly rather than by
+# directory: its siblings in tests/api/ need a live Postgres and the template's
+# .env, while the graph router only needs a GraphStore.
+testpaths = [
+    "tests",
+    "backend/tests/ariadne",
+    "backend/tests/api/routes/test_graph.py",
+]
+# Repo root on sys.path so tests/test_kanban.py can import scripts.kanban.
+# tests/ is deliberately *not* a package: backend/tests/ is one, and two
+# importable `tests` packages in one run collide.
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 88
@@ -31,9 +55,26 @@ quote-style = "double"
 indent-style = "space"
 line-ending = "lf"
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.typos.files]
+extend-exclude = [
+    "img/",
+    "uv.lock",
+    "bun.lock",
+    "backend/coverage/",
+    "backend/htmlcov/",
+    "backend/app/frontend/",
+    "frontend/dist/",
+    "frontend/public/assets/images/",
+]
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/ariadne"]
+[tool.typos.default]
+extend-ignore-re = [
+    # GitHub usernames in @mentions
+    "@[a-zA-Z0-9](?:-?[a-zA-Z0-9])*",
+    # Name of the package in the PR title
+    "Bump certifi ",
+]
+
+[tool.typos.default.extend-identifiers]
+alls = "alls"
+

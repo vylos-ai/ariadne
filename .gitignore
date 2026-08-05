@@ -212,3 +212,20 @@ __marimo__/
 .playwright-mcp/
 ariadne-ui*.png
 ui-*.png
+
+# --- Merged in from the Vylos FastAPI template (task 0042) ---
+.vscode/*
+!.vscode/extensions.json
+node_modules/
+backend/app/frontend/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+# Vite's dependency pre-bundle cache. It lands in frontend/.vite rather than
+# node_modules/.vite because the bun workspace hoists node_modules to the root.
+.vite/
+
+# The frontend's non-secret build-time config (VITE_API_URL, MAILCATCHER_HOST)
+# is tracked in the template; re-allow it past the `.env` rules above.
+!frontend/.env
