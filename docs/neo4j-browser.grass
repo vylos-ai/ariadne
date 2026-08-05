@@ -1,0 +1,109 @@
+/* Neo4j Browser style sheet for an Ariadne graph (task 0045).
+ *
+ * Import: Neo4j Browser -> the gear/"Browser Settings" sidebar -> "Graph
+ * Stylesheet" -> drop this file onto the drop zone. It is per-browser local
+ * state; nothing in the database changes.
+ *
+ * Why this file exists rather than a schema change: every Ariadne node carries
+ * :AriadneNode *plus* its type label, and Browser's auto-generated style gives
+ * :AriadneNode one colour for everything. The tempting fix -- drop :AriadneNode
+ * -- would trade a correctness property for a colour (see docs/data-model.md
+ * and .tasks/0045), so the colour is fixed here, where colour belongs.
+ *
+ * Rule order matters: Browser applies every matching rule in file order and
+ * later ones win. `node.AriadneNode` is therefore declared first (which also
+ * stops Browser appending an auto-generated rule for it at the end of the
+ * list) and each type rule below overrides its colour and caption.
+ */
+
+node {
+  diameter: 50px;
+  color: #A5ABB6;
+  border-color: #9AA1AC;
+  border-width: 2px;
+  text-color-internal: #FFFFFF;
+  font-size: 10px;
+  caption: "{name}";
+}
+
+relationship {
+  color: #A5ABB6;
+  shaft-width: 1px;
+  font-size: 8px;
+  padding: 3px;
+  text-color-external: #000000;
+  text-color-internal: #FFFFFF;
+  caption: "<type>";
+}
+
+node.AriadneNode {
+  color: #A5ABB6;
+  border-color: #9AA1AC;
+  text-color-internal: #FFFFFF;
+  caption: "{name}";
+}
+
+node.Process {
+  diameter: 65px;
+  color: #4C8EDA;
+  border-color: #2870C2;
+  text-color-internal: #FFFFFF;
+  caption: "{name}";
+}
+
+node.ProcessStep {
+  color: #57C7E3;
+  border-color: #23B3D7;
+  text-color-internal: #2A2C34;
+  caption: "{name}";
+}
+
+node.Decision {
+  color: #FFC454;
+  border-color: #D7A013;
+  text-color-internal: #604A0E;
+  caption: "{name}";
+}
+
+node.Role {
+  color: #8DCC93;
+  border-color: #5DB665;
+  text-color-internal: #2A2C34;
+  caption: "{name}";
+}
+
+node.System {
+  color: #C990C0;
+  border-color: #B261A5;
+  text-color-internal: #FFFFFF;
+  caption: "{name}";
+}
+
+node.DataObject {
+  color: #D9C8AE;
+  border-color: #C0A79A;
+  text-color-internal: #604A0E;
+  caption: "{name}";
+}
+
+node.Exception {
+  color: #F16667;
+  border-color: #D62728;
+  text-color-internal: #FFFFFF;
+  caption: "{name}";
+}
+
+node.Policy {
+  color: #ECB5C9;
+  border-color: #DA7298;
+  text-color-internal: #604A0E;
+  caption: "{name}";
+}
+
+node.Evidence {
+  diameter: 40px;
+  color: #F79767;
+  border-color: #F36924;
+  text-color-internal: #FFFFFF;
+  caption: "{name}";
+}
