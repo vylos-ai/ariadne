@@ -22,7 +22,7 @@ dependencies = [
     # Ariadne's domain core (task 0042). `starlette` and `uvicorn` were dropped
     # in favour of fastapi[standard]; `textual` moved to the root `agents`
     # group, since it is kanban-board tooling and not a runtime dependency.
-    "pydantic-ai-slim[anthropic,openai]>=2.16.0",
+    "pydantic-ai-slim[anthropic,openai]>=2.20.0",
     "logfire>=4.38.0",
     "mcp>=1.28.1",
     "pyyaml",
