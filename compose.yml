@@ -32,8 +32,12 @@ services:
       timeout: 10s
     volumes:
       - app-graph-data:/data
-    env_file:
-      - .env
+    # Deliberately NO `env_file: .env` here. The Neo4j image reads every
+    # NEO4J_*-prefixed environment variable as a server config setting, so
+    # handing it the app's .env makes NEO4J_URI -- which exists for the *client*
+    # side, the test suite and the CLI -- arrive as a setting named `URI`. Neo4j
+    # then refuses to start: "Unrecognized setting. No declared setting with
+    # name: URI." The only value this container needs is the auth pair below.
     environment:
       - NEO4J_AUTH=${NEO4J_USER?Variable not set}/${NEO4J_PASSWORD?Variable not set}
 
