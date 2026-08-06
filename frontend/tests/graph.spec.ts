@@ -18,6 +18,7 @@ type GraphState = {
   dimmedEdges: number
   pinned: string[]
   zoom: number
+  mode: "2d" | "3d"
 }
 
 async function readState(page: Page): Promise<GraphState> {
@@ -25,6 +26,20 @@ async function readState(page: Page): Promise<GraphState> {
     .getByTestId("graph-canvas")
     .getAttribute("data-graph-state")
   return JSON.parse(raw ?? "{}")
+}
+
+/**
+ * The `<canvas>` box, not the wrapper's: `firstNode()` reports coordinates in
+ * the renderer's own viewport, and the wrapper has a 1px border. That pixel is
+ * enough to change which node a ray meets when one sits in front of another.
+ */
+async function canvasBox(page: Page) {
+  const box = await page
+    .getByTestId("graph-canvas")
+    .locator("canvas")
+    .boundingBox()
+  if (!box) throw new Error("the graph canvas has no box")
+  return box
 }
 
 async function waitForSettled(page: Page) {
@@ -83,7 +98,7 @@ test.describe("graph view", () => {
   test("clicking a node in the canvas selects it", async ({ page }) => {
     await gotoGraph(page)
 
-    const box = (await page.getByTestId("graph-canvas").boundingBox())!
+    const box = await canvasBox(page)
     const target = await page.evaluate(() => window.__ariadneGraph?.firstNode())
     expect(target).toBeTruthy()
 
@@ -159,8 +174,7 @@ test.describe("graph view", () => {
   test("pan/zoom survives toggling the legend", async ({ page }) => {
     await gotoGraph(page)
 
-    const canvas = page.getByTestId("graph-canvas")
-    const box = (await canvas.boundingBox())!
+    const box = await canvasBox(page)
     const before = (await readState(page)).zoom
 
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
@@ -179,8 +193,7 @@ test.describe("graph view", () => {
   test("dragging a node pins it as a layout constraint", async ({ page }) => {
     await gotoGraph(page)
 
-    const canvas = page.getByTestId("graph-canvas")
-    const box = (await canvas.boundingBox())!
+    const box = await canvasBox(page)
     const target = await page.evaluate(() => window.__ariadneGraph?.firstNode())
     expect(target).toBeTruthy()
 
@@ -285,5 +298,257 @@ test.describe("graph view", () => {
     await expect(page.getByTestId("graph-empty")).toBeVisible({
       timeout: 15_000,
     })
+  })
+})
+
+/**
+ * 3D mode (task 0050).
+ *
+ * 3D is a *mode* of the same view, so the behaviours 0044 established are
+ * re-asserted here rather than assumed. As in 2D, nothing asserts pixel
+ * coordinates -- what is asserted is settling, stability, and the stated rule
+ * for which plane a dragged node moves in.
+ */
+test.describe("graph view: 3D mode", () => {
+  // Every mode switch re-runs the simulation, and a run takes up to the 6s
+  // cooldown plus the opening camera move. A spec that switches modes twice
+  // and reloads therefore needs more than Playwright's default 30s -- which
+  // is a fact about the settling contract, not slowness to paper over.
+  test.describe.configure({ timeout: 120_000 })
+
+  async function goto3d(page: Page) {
+    await gotoGraph(page)
+    await page.getByTestId("mode-toggle").click()
+    await expect.poll(async () => (await readState(page)).mode).toBe("3d")
+    await waitForSettled(page)
+  }
+
+  test("2D is the default; the toggle switches to 3D and persists", async ({
+    page,
+  }) => {
+    await gotoGraph(page)
+    expect((await readState(page)).mode).toBe("2d")
+
+    await page.getByTestId("mode-toggle").click()
+    await waitForSettled(page)
+    expect((await readState(page)).mode).toBe("3d")
+
+    await page.reload()
+    await expect(page.getByTestId("graph-canvas")).toBeVisible({
+      timeout: 15_000,
+    })
+    await waitForSettled(page)
+    expect((await readState(page)).mode).toBe("3d")
+
+    // ...and back, so the choice is genuinely the user's either way.
+    await page.getByTestId("mode-toggle").click()
+    await waitForSettled(page)
+    expect((await readState(page)).mode).toBe("2d")
+  })
+
+  test("switching mode keeps the current selection", async ({ page }) => {
+    await gotoGraph(page)
+    await page.getByTestId("node-list-item").first().click()
+    const detail = page.getByTestId("node-detail")
+    // The panel renders a skeleton first, and that has no id on it yet.
+    await expect(detail).toHaveAttribute("data-node-id", /.+/)
+    const selected = await detail.getAttribute("data-node-id")
+
+    await page.getByTestId("mode-toggle").click()
+    await waitForSettled(page)
+
+    expect((await readState(page)).mode).toBe("3d")
+    await expect(detail).toHaveAttribute("data-node-id", selected!)
+    expect((await readState(page)).highlighted).toBeGreaterThan(1)
+  })
+
+  test("the 3D layout settles and the animation stops", async ({ page }) => {
+    await goto3d(page)
+    expect((await readState(page)).settled).toBe(true)
+
+    // Settled means the picture has stopped changing, intro camera move
+    // included: positions must be the same a moment later.
+    const target = await page.evaluate(() => window.__ariadneGraph?.firstNode())
+    expect(target).toBeTruthy()
+    const before = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.nodePosition(id),
+      target!.id,
+    )
+    await page.waitForTimeout(1500)
+    const after = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.nodePosition(id),
+      target!.id,
+    )
+    expect(after!.x).toBeCloseTo(before!.x, 3)
+    expect(after!.y).toBeCloseTo(before!.y, 3)
+    expect(after!.z).toBeCloseTo(before!.z, 3)
+    expect((await readState(page)).settled).toBe(true)
+  })
+
+  test("the 3D layout is genuinely three-dimensional", async ({ page }) => {
+    await goto3d(page)
+    const spread = await page.evaluate(() =>
+      window.__ariadneGraph?.depthSpread(),
+    )
+    expect(spread!).toBeGreaterThan(0)
+  })
+
+  test("honours prefers-reduced-motion in 3D", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await goto3d(page)
+
+    const state = await readState(page)
+    expect(state.reducedMotion).toBe(true)
+    // No animated settling and no intro camera move: final on first paint.
+    expect(state.settled).toBe(true)
+  })
+
+  test("selecting a node highlights its neighbours in 3D", async ({ page }) => {
+    await goto3d(page)
+    expect((await readState(page)).highlighted).toBe(0)
+
+    await page.getByTestId("node-list-item").first().click()
+
+    const state = await readState(page)
+    expect(state.highlighted).toBeGreaterThan(1)
+    expect(state.dimmedEdges).toBeGreaterThan(0)
+  })
+
+  test("clicking a node in the 3D canvas selects it", async ({ page }) => {
+    await goto3d(page)
+
+    const box = await canvasBox(page)
+    const target = await page.evaluate(() => window.__ariadneGraph?.firstNode())
+    expect(target).toBeTruthy()
+
+    await page.mouse.click(box.x + target!.screenX, box.y + target!.screenY)
+
+    await expect(page.getByTestId("node-detail")).toHaveAttribute(
+      "data-node-id",
+      target!.id,
+    )
+  })
+
+  test("zoom in 3D survives toggling the legend", async ({ page }) => {
+    await goto3d(page)
+
+    const box = await canvasBox(page)
+    const before = (await readState(page)).zoom
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, -400)
+    await expect
+      .poll(async () => (await readState(page)).zoom)
+      .toBeGreaterThan(before)
+
+    const zoomed = (await readState(page)).zoom
+    await page.getByTestId("legend-toggle").click()
+    await page.getByTestId("legend-toggle").click()
+    expect((await readState(page)).zoom).toBeCloseTo(zoomed, 5)
+  })
+
+  /**
+   * The stated rule: a node dragged in 3D moves in the plane that is parallel
+   * to the screen and passes through its own current position. That plane is
+   * the only one where pointer motion maps 1:1 to what the user sees, so the
+   * node lands under the cursor -- and its depth from the camera is left
+   * alone, which is what this asserts.
+   */
+  test("dragging a node in 3D moves it in the screen-parallel plane and pins it", async ({
+    page,
+  }) => {
+    await goto3d(page)
+
+    const box = await canvasBox(page)
+    const target = await page.evaluate(() => window.__ariadneGraph?.firstNode())
+    expect(target).toBeTruthy()
+
+    const before = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.nodePosition(id),
+      target!.id,
+    )
+    const depthBefore = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.cameraDepth(id),
+      target!.id,
+    )
+
+    await page.mouse.move(box.x + target!.screenX, box.y + target!.screenY)
+    await page.mouse.down()
+    await page.mouse.move(
+      box.x + target!.screenX + 90,
+      box.y + target!.screenY + 60,
+      { steps: 8 },
+    )
+    await page.mouse.up()
+    await waitForSettled(page)
+
+    expect((await readState(page)).pinned).toContain(target!.id)
+
+    const after = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.nodePosition(id),
+      target!.id,
+    )
+    expect(after).not.toEqual(before)
+
+    // Depth from the camera is preserved: the drag stayed in the plane.
+    const depthAfter = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.cameraDepth(id),
+      target!.id,
+    )
+    expect(depthAfter!).toBeCloseTo(depthBefore!, 1)
+
+    // And the pin is a layout *constraint*: the simulation leaves it there.
+    const settledAgain = await page.evaluate(
+      (id: string) => window.__ariadneGraph?.nodePosition(id),
+      target!.id,
+    )
+    expect(settledAgain!.x).toBeCloseTo(after!.x, 3)
+    expect(settledAgain!.y).toBeCloseTo(after!.y, 3)
+    expect(settledAgain!.z).toBeCloseTo(after!.z, 3)
+  })
+
+  test("copes with a dense graph in 3D", async ({ page }) => {
+    // 3D only earns its place on graphs too tangled to read flat, so the
+    // size that matters is well past `LABEL_LIMIT`. It must still settle.
+    await page.route("**/api/v1/graph", (route) => {
+      const size = 1200
+      const nodes = Array.from({ length: size }, (_, index) => ({
+        id: `n${index}`,
+        type: index % 9 === 0 ? "Process" : "ProcessStep",
+        label: `Node ${index}`,
+        properties: {},
+        evidence_ids: [],
+        is_evidence: false,
+      }))
+      const edges = Array.from({ length: size * 2 - 2 }, (_, index) => ({
+        type: "triggers",
+        source: `n${index % (size - 1)}`,
+        target: `n${(index * 7 + 1) % size}`,
+        evidence_ids: ["e1"],
+      }))
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ nodes, edges, counts: {} }),
+      })
+    })
+
+    await goto3d(page)
+    const state = await readState(page)
+    expect(state.nodes).toBe(1200)
+    expect(state.settled).toBe(true)
+  })
+
+  test("makes no off-host network requests in 3D", async ({ page }) => {
+    const offHost: string[] = []
+    page.on("request", (request) => {
+      const url = new URL(request.url())
+      if (!["localhost", "127.0.0.1"].includes(url.hostname)) {
+        offHost.push(request.url())
+      }
+    })
+
+    await goto3d(page)
+    expect(offHost).toEqual([])
   })
 })

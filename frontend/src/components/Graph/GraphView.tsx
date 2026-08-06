@@ -1,5 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
-import { AlertTriangle, Layers, PanelRightClose, Share2 } from "lucide-react"
+import {
+  AlertTriangle,
+  Box,
+  Layers,
+  PanelRightClose,
+  Share2,
+} from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { type GraphNode, GraphService } from "@/client"
@@ -14,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import type { GraphMode } from "./camera"
 import { useGraphPalette } from "./colors"
 import { GraphScene } from "./GraphScene"
 import { Legend, NODE_TYPE_ORDER, NodeTypeSwatch } from "./legend"
@@ -31,15 +38,32 @@ import { NodeDetail } from "./NodeDetail"
 
 const PROCESS_KEY = "ariadne.graph.process"
 const VIEW_KEY = "ariadne.graph.view"
+const MODE_KEY = "ariadne.graph.mode"
+
+function useStoredState(storage: Storage, key: string, fallback: string) {
+  const [value, setValue] = useState(() => storage.getItem(key) ?? fallback)
+  useEffect(() => {
+    storage.setItem(key, value)
+  }, [storage, key, value])
+  return [value, setValue] as const
+}
 
 function useSessionState(key: string, fallback: string) {
-  const [value, setValue] = useState(
-    () => sessionStorage.getItem(key) ?? fallback,
-  )
-  useEffect(() => {
-    sessionStorage.setItem(key, value)
-  }, [key, value])
-  return [value, setValue] as const
+  return useStoredState(sessionStorage, key, fallback)
+}
+
+/**
+ * 2D or 3D (task 0050).
+ *
+ * The default is 2D for a first-time visitor, on the narrow grounds that it
+ * is the view task 0044 tuned for checking a fact against its evidence -- and
+ * `localStorage`, not `sessionStorage`, because once the user has picked a
+ * mode that is a standing preference rather than a property of one tab.
+ */
+function useGraphMode() {
+  const [value, setValue] = useStoredState(localStorage, MODE_KEY, "2d")
+  const mode: GraphMode = value === "3d" ? "3d" : "2d"
+  return [mode, setValue] as const
 }
 
 /** Physics animation is exactly what this media query is about. */
@@ -73,6 +97,7 @@ export function GraphView() {
 
   const [processId, setProcessId] = useSessionState(PROCESS_KEY, ALL_PROCESSES)
   const [view, setView] = useSessionState(VIEW_KEY, "graph")
+  const [mode, setMode] = useGraphMode()
   const [hidden, setHidden] = useState<Set<string>>(
     () => new Set(DEFAULT_HIDDEN_TYPES),
   )
@@ -116,6 +141,14 @@ export function GraphView() {
   const [lastVisible, setLastVisible] = useState(visible)
   if (lastVisible !== visible) {
     setLastVisible(visible)
+    setSettled(false)
+  }
+
+  // Same reasoning for the mode: a different number of dimensions is a
+  // different simulation, and the scene is rebuilt around a different camera.
+  const [lastMode, setLastMode] = useState(mode)
+  if (lastMode !== mode) {
+    setLastMode(mode)
     setSettled(false)
   }
 
@@ -175,6 +208,7 @@ export function GraphView() {
       : 0,
     pinned,
     zoom,
+    mode,
   })
 
   if (isPending) {
@@ -255,6 +289,20 @@ export function GraphView() {
           Process landscape
         </Button>
 
+        {/* The toggle *is* the answer to "when does 3D help" (task 0050):
+            the boundary is genuinely hard to draw, so it is the user's call
+            per graph rather than a heuristic on node count here. */}
+        <Button
+          variant={mode === "3d" ? "default" : "outline"}
+          size="sm"
+          data-testid="mode-toggle"
+          aria-pressed={mode === "3d"}
+          onClick={() => setMode(mode === "3d" ? "2d" : "3d")}
+        >
+          <Box className="size-4" />
+          {mode === "3d" ? "3D" : "2D"}
+        </Button>
+
         <Button
           variant="outline"
           size="sm"
@@ -316,6 +364,7 @@ export function GraphView() {
             nodes={visible.nodes}
             edges={visible.edges}
             palette={palette}
+            mode={mode}
             selectedId={selectedId}
             highlight={highlight}
             reducedMotion={reducedMotion}
@@ -347,7 +396,9 @@ export function GraphView() {
           <div className="bg-card/80 text-muted-foreground pointer-events-none absolute bottom-2 left-2 max-w-[80%] truncate rounded border px-2 py-1 text-xs backdrop-blur">
             {hovered
               ? `${hovered.type} · ${hovered.label}`
-              : "Scroll to zoom · drag to pan · drag a node to pin it"}
+              : mode === "3d"
+                ? "Scroll to zoom · drag to orbit · shift-drag to pan · drag a node to pin it"
+                : "Scroll to zoom · drag to pan · drag a node to pin it"}
           </div>
         </div>
 

@@ -141,6 +141,22 @@
      far enough to still show the graph's shape. */
   --graph-dim: oklch(0.9 0.012 266);
   --graph-highlight: oklch(0.742 0.165 58.6);
+
+  /* 3D mode (task 0050). The 2D view is flat-shaded on purpose -- flat is
+     right for a diagram -- so depth in 3D comes from real lights and fog,
+     and their colours are tokens like everything else rather than hex
+     literals in the renderer. Key is a cool near-white, fill a warmer
+     bounce so spheres do not go dead on the shadow side, rim the Vylos
+     accent so silhouettes separate from the background. Fog sits on the
+     background colour, so distance reads as recession rather than haze. */
+  --graph-key-light: oklch(1 0 0);
+  --graph-fill-light: oklch(0.86 0.03 262);
+  --graph-rim-light: oklch(0.742 0.165 58.6);
+  --graph-fog: oklch(0.945 0.012 267);
+  /* The 3D backdrop: a shade off the page so the canvas reads as depth.
+     Kept equal to the fog so distance recedes into the backdrop instead of
+     fading toward a different colour. */
+  --graph-space: oklch(0.945 0.012 267);
 }
 
 .dark {
@@ -191,6 +207,15 @@
   --graph-edge: oklch(0.5 0.04 265);
   --graph-dim: oklch(0.43 0.035 265);
   --graph-highlight: oklch(0.766 0.152 61.5);
+
+  /* 3D mode: dark is where the depth cues do the most work, so the fog and
+     backdrop go a step darker than the page and the rim light carries more
+     of the separation. */
+  --graph-key-light: oklch(0.92 0.02 262);
+  --graph-fill-light: oklch(0.5 0.08 264);
+  --graph-rim-light: oklch(0.766 0.152 61.5);
+  --graph-fog: oklch(0.13 0.035 263.4);
+  --graph-space: oklch(0.13 0.035 263.4);
 }
 
 @layer base {

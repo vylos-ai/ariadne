@@ -32,6 +32,12 @@ export type GraphPalette = {
   highlight: string
   background: string
   foreground: string
+  /** 3D-only: lights, fog and backdrop (task 0050). Tokens, not hex literals. */
+  keyLight: string
+  fillLight: string
+  rimLight: string
+  fog: string
+  space: string
 }
 
 /**
@@ -75,6 +81,11 @@ export function readPalette(): GraphPalette {
     highlight: read("--graph-highlight", "#e08b2a"),
     background: read("--background", "#ffffff"),
     foreground: read("--foreground", "#000000"),
+    keyLight: read("--graph-key-light", "#ffffff"),
+    fillLight: read("--graph-fill-light", "#c8d0e0"),
+    rimLight: read("--graph-rim-light", "#e08b2a"),
+    fog: read("--graph-fog", "#ffffff"),
+    space: read("--graph-space", "#f2f4f8"),
   }
 }
 

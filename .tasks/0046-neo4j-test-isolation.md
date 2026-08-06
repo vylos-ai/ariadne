@@ -121,6 +121,23 @@ Task 0049 solved exactly this shape on the Postgres side — a setup project
 records the baseline, a teardown project restores it — and is worth reading as a
 precedent before choosing an approach here.
 
+### The documented green gate destroys the dev graph
+
+Found 2026-08-06, twice, by two different agents in one day. `uv run pytest` at
+the repo root — the command CLAUDE.md names as *the* green gate — runs the Neo4j
+conformance suite as soon as `.env` is sourced, and `connected_store()` calls
+`clear()`. So the standard verification step silently empties whatever graph the
+developer was looking at.
+
+Both agents hit it, and neither could have predicted it from the docs: one left
+the store at 0 nodes and noticed only afterwards, the other had it happen
+mid-task and spent time diagnosing Playwright failures it caused. The cost is
+not data loss — the graph is re-extractable — it is that the failure is
+invisible until something downstream fails for an unrelated-looking reason.
+
+This is the sharp edge of the shared-store problem, and it is what makes the
+task worth doing beyond tidiness: the gate and the demo cannot share a store.
+
 ## Acceptance Criteria
 
 - [ ] Option 1 (per-run database) confirmed available or ruled out on Neo4j 5

@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 priority: high
 owner:
 created: 2026-08-06
@@ -57,40 +57,40 @@ choice (we own the camera, per 0043) and now has to work in both modes:
 
 ## Acceptance Criteria
 
-- [ ] 3D is a **mode of the existing view**, not a second component. If
+- [x] 3D is a **mode of the existing view**, not a second component. If
       `GraphScene.tsx` ends up forked into 2D and 3D copies, that is the wrong
       answer — the shared interaction logic is what would rot.
-- [ ] The user can switch between 2D and 3D, and the choice persists across a
+- [x] The user can switch between 2D and 3D, and the choice persists across a
       reload. Switching must not lose the current selection.
-- [ ] **The toggle is the answer to "when does 3D help".** Do not try to decide
+- [x] **The toggle is the answer to "when does 3D help".** Do not try to decide
       that in advance or gate 3D behind a heuristic on graph size or node type —
       the boundary is genuinely hard to draw, and the user is better placed to
       judge it per graph than we are in a task file. Ship both, make switching
       cheap, let them choose.
-- [ ] 2D stays the initial default for a first-time visitor, on the narrow
+- [x] 2D stays the initial default for a first-time visitor, on the narrow
       grounds that it is the view 0044 tuned for checking a fact against its
       evidence. That is a starting position, not a verdict on which is better —
       once the user picks a mode it persists, and 3D is a first-class mode, not
       a novelty behind a flag.
-- [ ] Every behaviour 0044 established still holds in **both** modes: neighbour
+- [x] Every behaviour 0044 established still holds in **both** modes: neighbour
       highlighting, click-to-evidence, pan/zoom surviving UI toggles, drag as a
       layout constraint rather than a position override, `prefers-reduced-motion`
       honoured, per-`NodeType` styling, no off-host requests, and the layout
       settling so animation stops. 0044's table is the specification; do not
       re-derive it.
-- [ ] Drag-in-3D has a stated, tested rule for which plane a node moves in.
+- [x] Drag-in-3D has a stated, tested rule for which plane a node moves in.
       Whatever is chosen, the pin must remain a layout *constraint* — the defect
       the old 2D test caught is easier to reintroduce here, not harder.
-- [ ] `r3f-forcegraph` stays the only thing generating meshes. Reaching for
+- [x] `r3f-forcegraph` stays the only thing generating meshes. Reaching for
       `react-force-graph` because it ships 3D controls undoes task 0043's whole
       decision — orbit controls are ours to write or to take from
       `@react-three/drei`, which is already in the R3F stack.
-- [ ] Playwright coverage in `frontend/tests/graph.spec.ts` for the mode toggle
+- [x] Playwright coverage in `frontend/tests/graph.spec.ts` for the mode toggle
       and for at least the settling and selection behaviours in 3D. Assert
       settling and stability, never pixel-identical coordinates — 0044 dropped
       deterministic-layout assertions as meaningless on a GPU renderer and that
       reasoning applies double here.
-- [ ] `bun run lint`, `bun run build`, and `bun run test` pass with the stack up.
+- [x] `bun run lint`, `bun run build`, and `bun run test` pass with the stack up.
 
 ## Looking good is a real requirement here
 

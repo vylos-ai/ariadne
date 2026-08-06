@@ -1,9 +1,24 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import R3fForceGraph, { type GraphMethods } from "r3f-forcegraph"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type Object3D, type OrthographicCamera, Vector2 } from "three"
+import { type Fog, type Object3D, Vector2, Vector3 } from "three"
 
 import type { GraphEdge, GraphNode } from "@/client"
+import {
+  applyZoom,
+  type Bbox,
+  depthOf,
+  dragDelta,
+  FOV,
+  fitCamera,
+  fitDirection,
+  type GraphMode,
+  introPose,
+  makeRig,
+  orbitCamera,
+  panCamera,
+  zoomBy,
+} from "./camera"
 import type { GraphPalette } from "./colors"
 import { makeLabelSprite, shortLabel } from "./labels"
 import { edgeKey, type Neighborhood } from "./model"
@@ -15,22 +30,28 @@ import { edgeKey, type Neighborhood } from "./model"
  * hand-written rather than inherited from an all-in-one renderer -- and why
  * swapping in `react-force-graph` would undo the point of the choice.
  *
- * 2D is a *setting*, not a rewrite: `numDimensions={2}` plus the orthographic
- * camera here. A 3D mode is those two lines and orbit controls.
+ * 2D and 3D are one component with a `mode` prop, not two (task 0050). The
+ * layout difference really is one line (`numDimensions`) plus a camera type;
+ * everything hand-written against the orthographic camera -- zoom, pan, drag,
+ * fit, hit-testing -- lives in `camera.ts` behind mode-aware functions instead
+ * of being written twice. Forking this file would leave exactly that shared
+ * interaction logic to rot.
  */
 
 /** Above this many nodes, per-node text stops being readable anyway. */
 const LABEL_LIMIT = 250
-const MIN_ZOOM = 0.15
-const MAX_ZOOM = 40
 /** Pointer travel (px) past which a press is a drag, not a click. */
 const DRAG_SLOP = 3
+/** Duration of the 3D opening camera move. Skipped under reduced motion. */
+const INTRO_MS = 1400
 
 export type SceneNode = GraphNode & {
   x?: number
   y?: number
+  z?: number
   fx?: number
   fy?: number
+  fz?: number
 }
 
 type SceneLink = {
@@ -47,14 +68,17 @@ type ThreeGraphObject = Object3D & {
 
 /**
  * Read-only introspection for the Playwright specs, which cannot inspect a
- * WebGL canvas through the DOM. Deliberately narrow: node positions and their
- * screen projection, so a spec can drive a real drag instead of faking one.
+ * WebGL canvas through the DOM. Deliberately narrow: node positions, their
+ * depth from the camera and their screen projection, so a spec can drive a
+ * real drag instead of faking one and can check the plane it moved in.
  */
 declare global {
   interface Window {
     __ariadneGraph?: {
       firstNode(): { id: string; screenX: number; screenY: number } | null
-      nodePosition(id: string): { x: number; y: number } | null
+      nodePosition(id: string): { x: number; y: number; z: number } | null
+      cameraDepth(id: string): number | null
+      depthSpread(): number
     }
   }
 }
@@ -75,10 +99,32 @@ function nodeOf(object: Object3D | null): SceneNode | null {
 }
 
 /**
+ * The nearest *node* along a ray, ignoring links and arrowheads in front of
+ * it.
+ *
+ * Taking `hits[0]` was wrong and only looked right in 2D: a link tube leaves
+ * a node at its centre, so the ray through a node very often meets an edge
+ * before the sphere. Links are not selectable, so they must not block the
+ * node behind them -- while a *node* in front still does, which is the
+ * occlusion 3D actually needs to respect.
+ */
+function nearestNodeHit(hits: { object: Object3D }[]): SceneNode | null {
+  for (const hit of hits) {
+    const node = nodeOf(hit.object)
+    if (node) return node
+  }
+  return null
+}
+
+function positionOf(node: SceneNode): Vector3 {
+  return new Vector3(node.x ?? 0, node.y ?? 0, node.z ?? 0)
+}
+
+/**
  * Stable node objects across re-filters.
  *
- * The force layout writes `x`/`y`/`fx`/`fy` onto the very objects it is
- * handed, so reusing them per id is what keeps a filter change from
+ * The force layout writes `x`/`y`/`z`/`fx`/`fy`/`fz` onto the very objects it
+ * is handed, so reusing them per id is what keeps a filter change from
  * teleporting the whole graph -- and what makes a pin survive one.
  */
 function useSceneGraph(nodes: GraphNode[], edges: GraphEdge[]) {
@@ -104,6 +150,7 @@ type SceneProps = {
   nodes: GraphNode[]
   edges: GraphEdge[]
   palette: GraphPalette
+  mode: GraphMode
   selectedId: string | null
   highlight: Neighborhood
   reducedMotion: boolean
@@ -121,6 +168,7 @@ function Scene(props: SceneProps) {
     nodes,
     edges,
     palette,
+    mode,
     selectedId,
     highlight,
     reducedMotion,
@@ -132,24 +180,64 @@ function Scene(props: SceneProps) {
     onHover,
   } = props
 
+  const is3d = mode === "3d"
   const graphRef = useRef<GraphMethods<SceneNode, SceneLink> | undefined>(
     undefined,
   )
   const data = useSceneGraph(nodes, edges)
   const [dragging, setDragging] = useState(false)
-  const camera = useThree((state) => state.camera) as OrthographicCamera
+  const camera = useThree((state) => state.camera)
   const size = useThree((state) => state.size)
   const domElement = useThree((state) => state.gl.domElement)
   const invalidate = useThree((state) => state.invalidate)
   const raycaster = useThree((state) => state.raycaster)
   const scene = useThree((state) => state.scene)
 
+  /** Camera state that is not on the camera: orbit target and zoom unit. */
+  const rig = useRef(makeRig())
+
+  /**
+   * Live in-flight drag, and the current viewport, held in refs.
+   *
+   * Both are read by the pointer handlers below, and neither may be captured
+   * in that effect's closure: a re-render that changes any of its
+   * dependencies re-subscribes the listeners, and a drag begun before that
+   * would silently lose its state mid-gesture. (It does happen -- hovering a
+   * node re-renders this component.)
+   */
+  const sizeRef = useRef(size)
+  sizeRef.current = size
+  const dragRef = useRef({
+    mode: "none" as "none" | "pan" | "orbit" | "node",
+    node: null as SceneNode | null,
+    origin: new Vector3(),
+    pointerX: 0,
+    pointerY: 0,
+    lastX: 0,
+    lastY: 0,
+    camX: 0,
+    camY: 0,
+    pan: false,
+    moved: 0,
+    down: false,
+  })
   const pinnedRef = useRef<Set<string>>(new Set())
   /** The node under the current press, from our own raycast on pointerdown. */
   const pendingNode = useRef<SceneNode | null>(null)
-  const suppressClick = useRef(false)
+  /** Read by the pointer handlers; refs so a selection does not resubscribe. */
+  const onSelectRef = useRef(onSelect)
+  onSelectRef.current = onSelect
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
   const userMovedCamera = useRef(false)
   const shouldFit = useRef(true)
+
+  /** The opening camera move, while it is running. */
+  const intro = useRef<{
+    start: number
+    from: { direction: Vector3; distance: number }
+  } | null>(null)
+  const introDone = useRef(false)
 
   /**
    * How long after a commit to keep asking for frames.
@@ -163,8 +251,45 @@ function Scene(props: SceneProps) {
    */
   const dirtyUntil = useRef(0)
 
+  /**
+   * Fog is the main depth cue in 3D, so its range tracks the camera rather
+   * than being fixed: zooming in must not push the whole graph into haze.
+   */
+  const updateFog = useCallback(() => {
+    const fog = scene.fog as Fog | null
+    if (!fog || !("near" in fog)) return
+    const distance = camera.position.distanceTo(rig.current.target)
+    fog.near = distance * 0.4
+    fog.far = distance * 2.4
+  }, [scene, camera])
+
   useFrame(() => {
     graphRef.current?.tickFrame()
+
+    const running = intro.current
+    if (running) {
+      const t = Math.min(1, (performance.now() - running.start) / INTRO_MS)
+      const eased = 1 - (1 - t) ** 3
+      const direction = running.from.direction
+        .clone()
+        .lerp(fitDirection(), eased)
+        .normalize()
+      const distance =
+        running.from.distance +
+        (rig.current.fitDistance - running.from.distance) * eased
+      camera.position
+        .copy(rig.current.target)
+        .add(direction.multiplyScalar(distance))
+      camera.lookAt(rig.current.target)
+      camera.updateMatrixWorld()
+      if (t >= 1) {
+        intro.current = null
+        onSettledChange(true)
+      }
+      invalidate()
+    }
+
+    if (is3d) updateFog()
     if (performance.now() < dirtyUntil.current) invalidate()
   })
 
@@ -179,9 +304,10 @@ function Scene(props: SceneProps) {
 
   /**
    * Pins are layout *constraints*, so they are applied to the simulation's
-   * own `fx`/`fy` and the layout is reheated -- the rest of the graph then
-   * settles around them. Overriding drawn positions instead would leave the
-   * simulation working from coordinates the user can see are wrong.
+   * own `fx`/`fy`/`fz` and the layout is reheated -- the rest of the graph
+   * then settles around them. Overriding drawn positions instead would leave
+   * the simulation working from coordinates the user can see are wrong. The
+   * third axis is the only thing 3D adds here.
    */
   useEffect(() => {
     const wanted = new Set(pinnedIds)
@@ -192,11 +318,13 @@ function Scene(props: SceneProps) {
         if (node.fx === undefined) {
           node.fx = node.x ?? 0
           node.fy = node.y ?? 0
+          node.fz = node.z ?? 0
           changed = true
         }
       } else if (node.fx !== undefined) {
         node.fx = undefined
         node.fy = undefined
+        node.fz = undefined
         changed = true
       }
     }
@@ -206,6 +334,16 @@ function Scene(props: SceneProps) {
   }, [pinnedIds, data, onSettledChange])
 
   const showLabels = data.nodes.length <= LABEL_LIMIT
+
+  /** Edge count per node. Only 3D uses it -- see `nodeVal`. */
+  const degrees = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const edge of edges) {
+      counts.set(edge.source, (counts.get(edge.source) ?? 0) + 1)
+      counts.set(edge.target, (counts.get(edge.target) ?? 0) + 1)
+    }
+    return counts
+  }, [edges])
 
   const nodeColor = useCallback(
     (node: SceneNode) => {
@@ -218,19 +356,26 @@ function Scene(props: SceneProps) {
 
   const nodeVal = useCallback(
     (node: SceneNode) => {
-      if (node.id === selectedId) return 9
+      let value = 1
+      if (node.id === selectedId) value = 9
       // The container every step hangs off, so it reads as the anchor.
-      if (node.type === "Process") return 6
-      if (selectedId && highlight.nodeIds.has(node.id)) return 2.5
-      return 1
+      else if (node.type === "Process") value = 6
+      else if (selectedId && highlight.nodeIds.has(node.id)) value = 2.5
+      if (!is3d) return value
+      // Scale by degree in 3D only: it is a depth/structure cue that keeps
+      // hubs legible while the camera turns, and the 2D reading view is
+      // better off uniform (task 0050 prefers readability in the default).
+      return value * (1 + Math.log1p(degrees.get(node.id) ?? 0) * 0.6)
     },
-    [selectedId, highlight],
+    [selectedId, highlight, is3d, degrees],
   )
 
   const nodeThreeObject = useCallback(
     (node: SceneNode) => {
       if (!showLabels) return null as unknown as Object3D
       const dimmed = Boolean(selectedId) && !highlight.nodeIds.has(node.id)
+      // Sprites are billboards, so labels face the camera in 3D for free --
+      // which is the property 3D needs and 2D never exercised.
       const sprite = makeLabelSprite(
         shortLabel(node.label || node.id),
         dimmed ? palette.dim : palette.foreground,
@@ -251,27 +396,25 @@ function Scene(props: SceneProps) {
   )
 
   const linkWidth = useCallback(
-    (link: SceneLink) =>
-      selectedId && highlight.edgeKeys.has(link.key) ? 1.4 : 0.5,
-    [selectedId, highlight],
+    (link: SceneLink) => {
+      const highlighted =
+        Boolean(selectedId) && highlight.edgeKeys.has(link.key)
+      if (!is3d) return highlighted ? 1.4 : 0.5
+      // Thicker in 3D: a tube catches the lighting and reads as a solid
+      // strand, where a hairline disappears the moment it turns edge-on.
+      return highlighted ? 2.2 : 0.9
+    },
+    [selectedId, highlight, is3d],
   )
 
   const fitToGraph = useCallback(() => {
     const bbox = graphRef.current?.getGraphBbox()
     if (!bbox) return
-    const width = Math.max(bbox.x[1] - bbox.x[0], 1)
-    const height = Math.max(bbox.y[1] - bbox.y[0], 1)
-    camera.position.set(
-      (bbox.x[0] + bbox.x[1]) / 2,
-      (bbox.y[0] + bbox.y[1]) / 2,
-      camera.position.z,
-    )
-    const zoom = Math.min(size.width / width, size.height / height) * 0.82
-    camera.zoom = Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM)
-    camera.updateProjectionMatrix()
-    onZoomChange(camera.zoom)
+    fitCamera(mode, camera, rig.current, size, bbox as Bbox)
+    onZoomChange(rig.current.zoom)
+    updateFog()
     invalidate()
-  }, [camera, size, invalidate, onZoomChange])
+  }, [mode, camera, size, invalidate, onZoomChange, updateFog])
 
   /** The meshes have finished rebuilding: paint them. */
   const handleFinishUpdate = useCallback(() => {
@@ -283,10 +426,21 @@ function Scene(props: SceneProps) {
     if (shouldFit.current && !userMovedCamera.current) {
       shouldFit.current = false
       fitToGraph()
+      if (is3d && !reducedMotion && !introDone.current) {
+        // Arrive with a move rather than a fully formed blob. It is bounded:
+        // `settled` is reported when it ends, so rendering still stops.
+        introDone.current = true
+        intro.current = {
+          start: performance.now(),
+          from: introPose(rig.current),
+        }
+        invalidate()
+        return
+      }
     }
     onSettledChange(true)
     invalidate()
-  }, [fitToGraph, onSettledChange, invalidate])
+  }, [fitToGraph, onSettledChange, invalidate, is3d, reducedMotion])
 
   // Selection, palette and filters all change what the meshes look like.
   // Deliberately dependency-free: any render can be the one that did.
@@ -297,26 +451,21 @@ function Scene(props: SceneProps) {
 
   // ---- camera + drag interaction (ours, not the library's) ---------------
   useEffect(() => {
-    const drag = {
-      mode: "none" as "none" | "pan" | "node",
-      node: null as SceneNode | null,
-      pointerX: 0,
-      pointerY: 0,
-      worldX: 0,
-      worldY: 0,
-      camX: 0,
-      camY: 0,
-      moved: 0,
-      down: false,
+    const drag = dragRef.current
+
+    /** Any deliberate camera input ends the opening move immediately. */
+    const cancelIntro = () => {
+      if (!intro.current) return
+      intro.current = null
+      onSettledChange(true)
     }
 
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
-      const next = camera.zoom * Math.exp(-event.deltaY * 0.0015)
-      camera.zoom = Math.min(Math.max(next, MIN_ZOOM), MAX_ZOOM)
-      camera.updateProjectionMatrix()
+      cancelIntro()
+      zoomBy(mode, camera, rig.current, Math.exp(-event.deltaY * 0.0015))
       userMovedCamera.current = true
-      onZoomChange(camera.zoom)
+      onZoomChange(rig.current.zoom)
       invalidate()
     }
 
@@ -332,12 +481,15 @@ function Scene(props: SceneProps) {
       )
       raycaster.setFromCamera(pointer, camera)
       const hits = raycaster.intersectObjects(scene.children, true)
-      pendingNode.current = hits.length > 0 ? nodeOf(hits[0].object) : null
+      pendingNode.current = nearestNodeHit(hits)
 
       drag.down = true
       drag.moved = 0
+      drag.pan = event.shiftKey
       drag.pointerX = event.clientX
       drag.pointerY = event.clientY
+      drag.lastX = event.clientX
+      drag.lastY = event.clientY
       drag.camX = camera.position.x
       drag.camY = camera.position.y
     }
@@ -346,6 +498,10 @@ function Scene(props: SceneProps) {
       if (!drag.down) return
       const dx = event.clientX - drag.pointerX
       const dy = event.clientY - drag.pointerY
+      const stepX = event.clientX - drag.lastX
+      const stepY = event.clientY - drag.lastY
+      drag.lastX = event.clientX
+      drag.lastY = event.clientY
       drag.moved = Math.max(drag.moved, Math.hypot(dx, dy))
       if (drag.moved < DRAG_SLOP) return
 
@@ -354,25 +510,45 @@ function Scene(props: SceneProps) {
         if (node) {
           drag.mode = "node"
           drag.node = node
-          drag.worldX = node.x ?? 0
-          drag.worldY = node.y ?? 0
-          node.fx = drag.worldX
-          node.fy = drag.worldY
+          // The drag plane is fixed here, at the node's position when the
+          // press began -- see `dragDelta`'s stated rule.
+          drag.origin = positionOf(node)
+          node.fx = drag.origin.x
+          node.fy = drag.origin.y
+          node.fz = drag.origin.z
           onPinnedChange([...new Set([...pinnedRef.current, node.id])])
           onSettledChange(false)
           setDragging(true)
           graphRef.current?.d3ReheatSimulation()
         } else {
-          drag.mode = "pan"
+          // Empty space: 2D can only pan; 3D orbits, and pans on shift.
+          drag.mode = mode === "2d" || drag.pan ? "pan" : "orbit"
+          cancelIntro()
         }
       }
 
       if (drag.mode === "node" && drag.node) {
-        drag.node.fx = drag.worldX + dx / camera.zoom
-        drag.node.fy = drag.worldY - dy / camera.zoom
+        const delta = dragDelta(
+          mode,
+          camera,
+          sizeRef.current,
+          drag.origin,
+          dx,
+          dy,
+        )
+        drag.node.fx = drag.origin.x + delta.x
+        drag.node.fy = drag.origin.y + delta.y
+        drag.node.fz = drag.origin.z + delta.z
       } else if (drag.mode === "pan") {
-        camera.position.x = drag.camX - dx / camera.zoom
-        camera.position.y = drag.camY + dy / camera.zoom
+        if (mode === "2d") {
+          camera.position.x = drag.camX - dx / rig.current.zoom
+          camera.position.y = drag.camY + dy / rig.current.zoom
+        } else {
+          panCamera(mode, camera, rig.current, sizeRef.current, stepX, stepY)
+        }
+        userMovedCamera.current = true
+      } else if (drag.mode === "orbit") {
+        orbitCamera(camera, rig.current, stepX, stepY)
         userMovedCamera.current = true
       }
       invalidate()
@@ -380,11 +556,20 @@ function Scene(props: SceneProps) {
 
     const onPointerUp = () => {
       if (drag.mode === "node") setDragging(false)
-      suppressClick.current = drag.moved >= DRAG_SLOP
+      // A press that never travelled is a click, and it selects the node our
+      // own raycast found. Selection is ours rather than the library's
+      // `onNodeClick` for the same reason hit-testing is: its hit is whatever
+      // mesh is frontmost, so a link crossing in front of a node swallows the
+      // click -- which is common in 3D and happens in 2D too.
+      const clicked = drag.down && drag.moved < DRAG_SLOP
+      const node = pendingNode.current
       drag.mode = "none"
       drag.node = null
       drag.down = false
       pendingNode.current = null
+      if (clicked && node) {
+        onSelectRef.current(node.id === selectedIdRef.current ? null : node.id)
+      }
       invalidate()
     }
 
@@ -399,6 +584,7 @@ function Scene(props: SceneProps) {
       window.removeEventListener("pointerup", onPointerUp)
     }
   }, [
+    mode,
     camera,
     domElement,
     invalidate,
@@ -410,51 +596,130 @@ function Scene(props: SceneProps) {
   ])
 
   useEffect(() => {
+    const ndc = new Vector2()
     window.__ariadneGraph = {
+      /**
+       * A node that is genuinely clickable: projected inside the viewport,
+       * and the frontmost node not just under its own centre but over a small
+       * neighbourhood of it. Occlusion is real in 3D -- a small node sitting
+       * just in front will win a single-pixel test and lose one a pixel
+       * over -- so a spec that clicked a centre-only match would be flaky for
+       * a reason that has nothing to do with what it is testing.
+       */
       firstNode: () => {
-        const node = data.nodes.find((candidate) => candidate.x !== undefined)
-        if (!node) return null
-        const ndcX =
-          ((node.x ?? 0) - camera.position.x) * camera.zoom * (2 / size.width)
-        const ndcY =
-          ((node.y ?? 0) - camera.position.y) * camera.zoom * (2 / size.height)
-        return {
-          id: node.id,
-          screenX: (ndcX * 0.5 + 0.5) * size.width,
-          screenY: (-ndcY * 0.5 + 0.5) * size.height,
+        const margin = 4
+        for (const node of data.nodes) {
+          if (node.x === undefined) continue
+          const projected = positionOf(node).project(camera)
+          if (Math.abs(projected.x) > 0.9 || Math.abs(projected.y) > 0.9) {
+            continue
+          }
+          const offsets: [number, number][] = [
+            [0, 0],
+            [margin, 0],
+            [-margin, 0],
+            [0, margin],
+            [0, -margin],
+          ]
+          const frontmost = offsets.every(([ox, oy]) => {
+            ndc.set(
+              projected.x + (ox * 2) / size.width,
+              projected.y + (oy * 2) / size.height,
+            )
+            raycaster.setFromCamera(ndc, camera)
+            const hits = raycaster.intersectObjects(scene.children, true)
+            return nearestNodeHit(hits)?.id === node.id
+          })
+          if (!frontmost) continue
+          return {
+            id: node.id,
+            screenX: (projected.x * 0.5 + 0.5) * size.width,
+            screenY: (-projected.y * 0.5 + 0.5) * size.height,
+          }
         }
+        return null
       },
       nodePosition: (id: string) => {
         const node = data.nodes.find((candidate) => candidate.id === id)
-        return node ? { x: node.x ?? 0, y: node.y ?? 0 } : null
+        if (!node) return null
+        const { x, y, z } = positionOf(node)
+        return { x, y, z }
+      },
+      cameraDepth: (id: string) => {
+        const node = data.nodes.find((candidate) => candidate.id === id)
+        return node ? depthOf(camera, positionOf(node)) : null
+      },
+      depthSpread: () => {
+        const zs = data.nodes.map((node) => node.z ?? 0)
+        if (zs.length === 0) return 0
+        return Math.max(...zs) - Math.min(...zs)
       },
     }
     return () => {
       window.__ariadneGraph = undefined
     }
-  }, [data, camera, size])
+  }, [data, camera, size, raycaster, scene])
+
+  // The camera is created by the Canvas, so the rig's zoom has to be pushed
+  // onto it once on mount -- otherwise the first wheel event zooms from a
+  // number the camera never had.
+  useEffect(() => {
+    rig.current.zoom = is3d ? 1 : 3
+    applyZoom(mode, camera, rig.current)
+    onZoomChange(rig.current.zoom)
+  }, [mode, is3d, camera, onZoomChange])
 
   return (
     <>
-      {/* Flat, even lighting: this is a 2D reading view, not a 3D scene, so
-          shading would only add ambiguity to the node colours. */}
-      <ambientLight intensity={3} />
+      {is3d ? (
+        <>
+          {/* Real lights, because the 2D view's flat shading is a choice for
+              diagrams and does not carry over: in 3D, shading *is* the depth
+              information. Every colour is a theme token (index.css). */}
+          <ambientLight color={palette.fillLight} intensity={0.9} />
+          <hemisphereLight
+            args={[palette.keyLight, palette.fillLight, 1.1]}
+            position={[0, 1, 0]}
+          />
+          <directionalLight
+            color={palette.keyLight}
+            intensity={2.4}
+            position={[1, 1.5, 1]}
+          />
+          {/* Rim from behind, so silhouettes separate from the backdrop. */}
+          <directionalLight
+            color={palette.rimLight}
+            intensity={1.6}
+            position={[-1.3, -0.5, -1]}
+          />
+        </>
+      ) : (
+        /* Flat, even lighting: this is a 2D reading view, not a 3D scene, so
+           shading would only add ambiguity to the node colours. */
+        <ambientLight intensity={3} />
+      )}
       <R3fForceGraph<SceneNode, SceneLink>
         ref={graphRef}
         graphData={data}
-        numDimensions={2}
+        numDimensions={is3d ? 3 : 2}
         nodeId="id"
         nodeRelSize={4}
         nodeColor={nodeColor}
         nodeVal={nodeVal}
         nodeOpacity={1}
-        nodeResolution={12}
+        nodeResolution={is3d ? 20 : 12}
         nodeThreeObject={nodeThreeObject}
         nodeThreeObjectExtend={true}
         linkColor={linkColor}
         linkWidth={linkWidth}
         linkOpacity={0.9}
-        linkDirectionalArrowLength={3}
+        linkResolution={is3d ? 8 : 6}
+        // A slight curve in 3D separates edges that would otherwise overlap
+        // exactly when the camera turns side-on. No moving link particles:
+        // they look alive and never stop, which is the one thing this view
+        // may not do.
+        linkCurvature={is3d ? 0.12 : 0}
+        linkDirectionalArrowLength={is3d ? 4 : 3}
         linkDirectionalArrowRelPos={1}
         linkDirectionalArrowColor={linkColor}
         warmupTicks={reducedMotion ? 400 : 0}
@@ -463,10 +728,6 @@ function Scene(props: SceneProps) {
         d3AlphaTarget={dragging ? 0.3 : 0}
         onEngineStop={handleEngineStop}
         onFinishUpdate={handleFinishUpdate}
-        onNodeClick={(node) => {
-          if (suppressClick.current) return
-          onSelect(node.id === selectedId ? null : node.id)
-        }}
         onNodeHover={(node) => onHover(node ?? null)}
       />
     </>
@@ -479,17 +740,33 @@ export type GraphSceneProps = Omit<SceneProps, "onSettledChange"> & {
 }
 
 export function GraphScene({ settled, ...props }: GraphSceneProps) {
+  const is3d = props.mode === "3d"
   return (
     <Canvas
+      // Remounting on a mode change is deliberate: the camera type itself
+      // changes, and the simulation has to re-run anyway once it gains or
+      // loses a dimension. Selection, pins and filters all live above this
+      // component, so nothing the user chose is lost by it.
+      key={props.mode}
       // Stop rendering once the layout settles: a simulation that never
       // stops burns GPU for no new information.
       frameloop={settled ? "demand" : "always"}
-      orthographic
-      camera={{ position: [0, 0, 1000], zoom: 3, near: 0.1, far: 4000 }}
+      orthographic={!is3d}
+      camera={
+        is3d
+          ? { fov: FOV, position: [0, 0, 600], near: 1, far: 20000 }
+          : { position: [0, 0, 1000], zoom: 3, near: 0.1, far: 4000 }
+      }
       gl={{ antialias: true }}
       style={{ touchAction: "none" }}
     >
-      <color attach="background" args={[props.palette.background]} />
+      <color
+        attach="background"
+        args={[is3d ? props.palette.space : props.palette.background]}
+      />
+      {/* Depth fade. Its range follows the camera (see `updateFog`); the
+          initial numbers only cover the first frame. */}
+      {is3d && <fog attach="fog" args={[props.palette.fog, 100, 2000]} />}
       <Scene {...props} />
     </Canvas>
   )
