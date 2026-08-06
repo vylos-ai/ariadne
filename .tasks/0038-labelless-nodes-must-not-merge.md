@@ -1,7 +1,7 @@
 ---
-status: review
+status: done
 priority: critical
-owner: reviewer
+owner:
 created: 2026-07-29
 updated: 2026-08-06
 ---
@@ -89,24 +89,40 @@ own terms.
       node cannot be named in the vault, the UI, or a query result. Report it,
       do not raise — a partially-labelled graph is a normal intermediate state
       (task 0036 made partial graphs expected).
-- [ ] Re-run the live extraction + resolve over the three fixture documents and
+- [x] Re-run the live extraction + resolve over the three fixture documents and
       confirm the ProcessStep count survives resolution. This is the check that
       actually matters; the unit tests only prove the mechanism.
 - [x] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
 
 ## Notes
 
-**2026-08-06 — mechanism fixed and reviewed (`VERDICT: APPROVE`); held in `review`
-for the live check.** `_label_similarity`'s empty branch returns `0.0`, `validate`
-reports `missing_label`, and the regression + transitive `_cluster_nodes` tests
-are in. Baselines did not move — all 25 gold-graph nodes carry labels, so the
-empty path is never taken there.
+**2026-08-06 — done.** `_label_similarity`'s empty branch returns `0.0`,
+`validate` reports `missing_label`, and the regression + transitive
+`_cluster_nodes` tests are in. Baselines did not move — all 25 gold-graph nodes
+carry labels, so the empty path is never taken there.
 
-The remaining criterion is deliberately **not** waived. It is deferred rather
-than skipped: task 0039 changes what extraction emits, so a live run now would
-have to be repeated after 0039 lands. One live extraction + resolve over the
-three fixture documents will settle both tasks' live criteria. Until then this
-task is not done — the unit tests prove the mechanism, not the outcome.
+**Live run, 2026-08-06** (same three fixture documents, run jointly with task
+0039 since 0039 changed what extraction emits). The collapse is gone:
+
+| type | 0729 before → after | 0806 before → after |
+|---|---|---|
+| ProcessStep | 22 → **1** | 19 → **17** |
+| Exception | 6 → 1 | 4 → 4 |
+| Decision | 3 → 1 | 3 → 2 |
+| DataObject | 4 → 1 | 3 → 3 |
+| **total** | 67 → 31 | 56 → 48 |
+
+Seventeen distinct, individually-named steps survive where one mash-up node used
+to be, and the merges that did happen are plausible rather than indiscriminate.
+Zero unlabelled nodes in the extracted graph, so the empty-label path was never
+even reached — 0039's contract held on the first live attempt.
+
+Two follow-ups the run surfaced, both filed rather than fixed here:
+- Under-merging persists and is now the visible failure — `Refund customer` /
+  `Process refund`, `Record decision in Returns Tracker` / `Update Returns
+  Tracker row`, and the `Role` duplicates noted below. Task 0047.
+- `validate` reported two new `part_of_bad_source` violations: extraction
+  emitted `part_of` from `Policy` nodes, which the schema forbids. Task 0048.
 
 Do **not** fix this by adding more keys to `_LABEL_KEYS`. That treats the
 symptom: the next node type or prompt change reintroduces it, and a graph that

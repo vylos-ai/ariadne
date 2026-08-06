@@ -1,7 +1,7 @@
 ---
-status: review
+status: done
 priority: high
-owner: reviewer
+owner:
 created: 2026-07-29
 updated: 2026-08-06
 ---
@@ -67,15 +67,14 @@ loss.
 - [x] **A test with label-less input.** The existing fixtures all have `name`,
       which is exactly why this went unnoticed — add coverage where a provider
       returns nodes without one, and assert the pipeline's chosen behaviour.
-- [ ] Re-run the live extraction over the three fixture documents and confirm
+- [x] Re-run the live extraction over the three fixture documents and confirm
       every non-`Evidence` node has a resolvable label. The unit tests prove the
       contract exists; only a live run proves the model honours it.
 - [x] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
 
 ## Notes
 
-**2026-08-06 — contract implemented and reviewed (`VERDICT: APPROVE`); held in
-`review` for the live check.** `ExtractedNode.name` is required, `_INSTRUCTIONS`
+**2026-08-06 — done** (`VERDICT: APPROVE`). `ExtractedNode.name` is required, `_INSTRUCTIONS`
 states the contract, `_fold_name_into_properties` folds it into
 `properties["name"]` (an explicit `properties["name"]` wins), and an unlabelled
 node is kept unlabelled — never dropped, never synthesised — surfacing via task
@@ -83,8 +82,16 @@ node is kept unlabelled — never dropped, never synthesised — surfacing via t
 derives payloads from `gold_graph.json`, where labels already live in
 `properties["name"]`, so the fold is a no-op on that path.
 
-The live-run criterion is deferred, not waived. One live extraction + resolve
-over the three fixture documents settles this task and task 0038 together.
+**Live run, 2026-08-06** — the contract held on the first attempt. All 56
+extracted nodes carried a resolvable label; zero unlabelled. The names came back
+as the short noun phrases `_INSTRUCTIONS` asks for ("Inspect returned item",
+"Send prepaid shipping label", "Create replacement order in Order Mgmt System"),
+not sentences, and no `UnexpectedModelBehavior` was raised — the required-`name`
+schema caused no validation failures, so there is nothing to record under the
+"if it fails often, that is its own task" clause.
+
+Compare 2026-07-29, when 22 of 22 ProcessSteps came back unnamed. See task 0038
+for the resolution-side numbers from the same run.
 
 Baseline metrics may move — `eval.py::_match_nodes` matches on labels via
 `_labels_match`, so changing what extraction emits changes matching. Regenerate
