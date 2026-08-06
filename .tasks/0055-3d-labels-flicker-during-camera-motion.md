@@ -80,6 +80,9 @@ fewer collisions means fewer flips — so re-measure after it lands before
 choosing how aggressive the hysteresis needs to be. It may need less than it
 looks like today.
 
+Note task 0056: flow mode has been rejected by the owner, so 3D flow's label
+count is no longer a constraint on this work.
+
 Do not fix this by abandoning declutter and drawing every label. That reinstates
 the collision problem 0053 fixed, and at 150 nodes it is far worse than flicker.
 
