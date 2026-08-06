@@ -17,17 +17,19 @@ version"**, with the suspicion that the physics are now far too sensitive.
 This is distinct from task 0055, which is *labels* toggling during camera
 motion. This report is about the graph itself.
 
-**Resolved during the report: the owner confirmed minutes later that "it's gone
-now."** That single fact reframes the whole thing and is why this is filed as
-high rather than critical. Combined with the measurements below — zero movement
-at rest, in every configuration tested — the defect is not a permanently
-unstable view. It is the **settling period**: the graph now spends 7.4–9.2 s in
-large-amplitude motion before coming to rest, and that transient is what reads
-as flickering.
+**It recurs.** The owner reported it, then "it's gone now", then minutes later
+"and flickering is back". That sequence is the single most useful fact here and
+it rules out the comfortable explanation:
 
-The settling contract from task 0050 is therefore *not* violated — rendering
-does stop. What is wrong is how the view behaves on the way there, which no
-task has ever specified.
+- **Not** a one-off settling transient. A transient does not come back on a page
+  nobody reloaded.
+- **Not** reproducible at rest by measurement — see the table below, three
+  configurations, zero node movement across 90–120 frames each.
+
+Something re-excites the simulation (or re-renders it) *after* it has settled,
+intermittently, in a way that scripted sampling at rest does not catch. That is
+a settling-contract concern (task 0050) and the reason this stays high rather
+than being downgraded to polish.
 
 ## What was measured
 
@@ -43,17 +45,25 @@ configurations, on the gold graph at 1600×1000 in the rebuilt container:
 Node positions were byte-identical frame to frame. So in those states the
 simulation is genuinely stopped, not merely slow.
 
-These measurements initially looked like a failure to reproduce. With the
-owner's "it's gone now", they are the opposite — they are the confirmation. At
-rest the simulation is genuinely stopped; the motion the owner saw was real and
-simply finite. A still screenshot cannot show it, which is why every check that
-had been run on 0054 passed while the view misbehaved in motion.
+Node positions were byte-identical frame to frame in every state sampled. So the
+measurement window is wrong, not the report: whatever re-excites the graph did
+not happen during those windows. Any investigation must run *long*, and while a
+human is actually interacting, rather than sampling a quiet 2–4 s.
+
+This is also why every check on 0054 passed. Specs and screenshots alike observe
+the settled state; none of them watch it over time.
 
 ## Hypotheses, in the order worth testing
 
-1. **The settling period itself is now long and violent — now the leading
-   explanation, effectively confirmed by the symptom disappearing on its own.**
-   Charge went from
+1. **A reheat path that fires intermittently after settling — now the leading
+   candidate, because the symptom recurs.** 0054 added a guarded `reheat()`,
+   and 0052 added a refit on canvas resize driven by `useThree().size`. A
+   ResizeObserver that fires spuriously, a hover handler, or any effect whose
+   dependencies change on a purely visual update could restart the simulation.
+   Worth suspecting most: anything that runs on mouse movement, since the owner
+   sees this while using the view and the scripted tests never move a mouse.
+   Selection was checked and does not reheat; nothing else was.
+2. **The settling period is long and violent.** Charge went from
    d3-force's default −30 to −1400 (2D) / −900 (3D), and link distance from 30 to
    46. Nodes now travel much further before coming to rest, and settling takes
    7.4–9.2 s on 22 nodes. Eight seconds of large-amplitude motion on every load
@@ -62,25 +72,23 @@ had been run on 0054 passed while the view misbehaved in motion.
    it is a direct consequence of 0054 and matches "physics are too sensitive"
    exactly. The remaining hypotheses below are kept only as things to rule out
    if reducing settling amplitude does not fully fix it.
-2. **A reheat path that fires repeatedly.** 0054 added a guarded `reheat()`.
-   Selection was verified not to reheat (`layoutVal` deliberately excludes it),
-   but hover, drag, panel collapse, resize, filter changes and legend toggles
-   were not each checked. A reheat on hover would produce continuous motion
-   under a moving mouse and would be invisible to a scripted test.
-3. **3D flow specifically** — the combination task 0056 already records as
-   inadequate. If the owner's browser was left in 3D + flow, that is the least
-   tested of the four states.
-4. **A stale bundle or stale persisted state.** The owner's browser may hold
+   This explains an energetic first ~8 s but not recurrence, so it is now a
+   contributing factor rather than the whole story.
+4. **3D flow specifically** — but note task 0056: flow mode is now rejected
+   outright, so if this only happens in flow it may vanish with the feature.
+5. **A stale bundle or stale persisted state.** The owner's browser may hold
    different `localStorage` (mode/layout/maximised/panels) than the states
    measured, or a cached bundle. Cheap to rule out first.
 
 ## Acceptance Criteria
 
-- [ ] **Watch a fresh load before changing anything**, in all four combinations.
-      The symptom is the transient, so it is only visible in the first ~10 s
-      after a load, a mode switch or a layout switch. The owner confirmed the
-      view is fine once settled, so anything measured at rest is beside the
-      point.
+- [ ] **Reproduce it with a long, interactive observation before changing
+      anything** — minutes, not seconds, with a mouse actually moving over the
+      view. Log every simulation restart with a stack trace and find out what
+      re-excites it. Short at-rest sampling has already been tried and shows
+      nothing; repeating it will waste the session.
+- [ ] Get the owner's exact configuration when it happens — mode, layout,
+      maximised, panels — since three states measured clean.
 - [ ] Instrument all four combinations (2D/3D × force/flow) *during* settling as
       well as at rest, and under mouse movement, not just as static snapshots.
       The existing measurements only sampled at rest, which is exactly why they
