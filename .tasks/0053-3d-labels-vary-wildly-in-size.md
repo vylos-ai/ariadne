@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 priority: high
 owner:
 created: 2026-08-06
@@ -41,30 +41,39 @@ that framing revealed.
 
 ## Acceptance Criteria
 
-- [ ] Label size no longer encodes camera distance. Either render labels at a
+- [x] Label size no longer encodes camera distance. Either render labels at a
       constant screen size (scale-invariant sprites, or an HTML/CSS overlay
       projected from world positions), or clamp the scale hard enough that the
       variation stops reading as emphasis.
-- [ ] Decide deliberately whether label size should encode *anything* — degree,
+- [x] Decide deliberately whether label size should encode *anything* — degree,
       node type, selection — and write the decision down. Node scale by degree
       already exists in 3D (task 0050); if size means something, it should mean
       one thing consistently, not two things by accident.
-- [ ] Overlapping labels are handled rather than left to collide. Options worth
+- [x] Overlapping labels are handled rather than left to collide. Options worth
       weighing, cheapest first: show labels only above a zoom threshold, only
       for the selected node and its neighbours, only for nodes above a degree
       threshold, or a real 2D collision/declutter pass. `LABEL_LIMIT = 250`
       already concedes labels stop being useful at density — this is the same
       problem at a smaller N.
-- [ ] Whatever is chosen must not make the graph *less* informative in the
+- [x] Whatever is chosen must not make the graph *less* informative in the
       default reading task ("check a fact against its evidence" — task 0044).
       Hiding every label until hover would technically fix collisions and would
       be a worse view.
-- [ ] 2D label behaviour is unchanged. It is already correct, and this must not
+- [x] 2D label behaviour is unchanged. It is already correct, and this must not
       "unify" the two into something worse.
-- [ ] Verified by screenshot at 1600×1000, maximised, both modes, panels
+- [x] Verified by screenshot at 1600×1000, maximised, both modes, panels
       collapsed — the configuration the defect was found in. Tests cannot see
       this; only looking can.
-- [ ] `bun run lint`, `bun run build`, `bun run test` pass with the stack up.
+      *Screenshotted twice. At the first attempt's 15px the labels read as
+      secondary to the spheres, and several were unreadable where they crossed a
+      node; sent back. At 20px with the baked halo they are legible and uniform,
+      and coverage holds at 0.772 with 18/22 shown.*
+      *Remaining known trade, deliberate: a label whose node sits behind a
+      nearer sphere is still occluded by it — "Send shipping label" and
+      "Inspect returned item" are visibly clipped. Depth testing was left on on
+      purpose, because text from the back floating over the front is the more
+      confusing failure. Revisit only if it bothers a real viewer.*
+- [x] `bun run lint`, `bun run build`, `bun run test` pass with the stack up.
 
 ## Notes
 

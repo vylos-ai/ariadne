@@ -53,6 +53,55 @@ export type Bbox = {
 }
 
 /**
+ * A point the fit has to keep on screen, and the room its label needs.
+ *
+ * `marginX`/`marginY` are fractions of the frame's half-width/half-height,
+ * because that is the natural unit for a label drawn at a constant screen size
+ * (task 0053): it occupies the same fraction of the frame wherever it is.
+ * They are per-point rather than global so that only the nodes actually on the
+ * silhouette pay for their own label, instead of every node paying for the
+ * longest one in the graph.
+ */
+export type FitPoint = {
+  position: Vector3
+  marginX?: number
+  marginY?: number
+}
+
+/**
+ * The clip-space height a screen-space sprite needs to draw `px` pixels tall.
+ *
+ * Three's sprite shader multiplies the scale by the view depth when size
+ * attenuation is off, which cancels the perspective divide exactly -- so a
+ * sprite of scale `s` covers `s / tan(fov/2)` of NDC height whatever its
+ * distance. This is the inverse of that, and `labelHeightPx` reads it back.
+ */
+export function screenLabelScale(
+  camera: Camera,
+  size: { width: number; height: number },
+  px: number,
+): number {
+  const fov = (camera as PerspectiveCamera).fov ?? FOV
+  return (
+    (px * 2 * Math.tan(MathUtils.degToRad(fov) / 2)) / Math.max(size.height, 1)
+  )
+}
+
+/** The drawn height, in pixels, of a label sprite of scale `scaleY`. */
+export function labelHeightPx(
+  mode: GraphMode,
+  camera: Camera,
+  size: { width: number; height: number },
+  scaleY: number,
+): number {
+  // 2D labels are world-space sprites under an orthographic camera, so their
+  // drawn height is simply the zoom -- unchanged, and correct there already.
+  if (mode === "2d") return scaleY * (camera as OrthographicCamera).zoom
+  const fov = (camera as PerspectiveCamera).fov ?? FOV
+  return (scaleY * size.height) / (2 * Math.tan(MathUtils.degToRad(fov) / 2))
+}
+
+/**
  * Mutable camera state that is not on the camera itself: what it orbits
  * around, and the distance the published `zoom` is measured against.
  */
@@ -236,9 +285,17 @@ function pointsBbox(points: Vector3[]): Bbox {
  * Fitting the nodes themselves is both tighter and exact.
  *
  * `bbox` still comes from `getGraphBbox()`, which measures every drawn
- * geometry, label sprites included; the difference between it and the box the
- * node positions span is how much room the labels need, and that is carried
- * into the 3D fit as padding rather than thrown away.
+ * geometry; the difference between it and the box the node positions span is
+ * the room the node spheres overrun their centres by, and that is carried into
+ * the 3D fit as padding rather than thrown away.
+ *
+ * **Labels are no longer in that number** (task 0053). A screen-space sprite's
+ * geometry is a unit quad scaled in clip space, so `getGraphBbox()` sees
+ * essentially nothing of it and would happily frame the graph with the text
+ * hanging off the edge. Their room is reserved instead by `FitPoint`'s
+ * fractional margins, which shrink the effective frustum rather than padding
+ * the world -- the right shape for something whose size does not depend on
+ * where the camera ends up.
  */
 export function fitCamera(
   mode: GraphMode,
@@ -246,7 +303,7 @@ export function fitCamera(
   rig: Rig,
   size: { width: number; height: number },
   bbox: Bbox,
-  points: Vector3[],
+  points: FitPoint[],
 ) {
   const center = new Vector3(
     (bbox.x[0] + bbox.x[1]) / 2,
@@ -283,19 +340,19 @@ export function fitCamera(
   const yAxis = new Vector3().crossVectors(zAxis, xAxis).normalize()
 
   // Fall back to the box's own corners when there are no points to fit.
-  const fitted =
+  const fitted: FitPoint[] =
     points.length > 0
       ? points
-      : ([] as Vector3[]).concat(
+      : ([] as FitPoint[]).concat(
           ...bbox.x.map((cx) =>
-            bbox.y.flatMap((cy) => bbox.z.map((cz) => new Vector3(cx, cy, cz))),
+            bbox.y.flatMap((cy) =>
+              bbox.z.map((cz) => ({ position: new Vector3(cx, cy, cz) })),
+            ),
           ),
         )
 
-  // How far the drawing overruns the nodes, per axis. Labels are billboards,
-  // so their overhang is horizontal on screen whatever the camera is doing --
-  // which is why the world-space x/y padding maps onto the screen axes.
-  const nodes = pointsBbox(fitted)
+  // How far the drawing overruns the node centres, per axis.
+  const nodes = pointsBbox(fitted.map((point) => point.position))
   const padX = Math.max((width - (nodes.x[1] - nodes.x[0])) / 2, 0)
   const padY = Math.max((height - (nodes.y[1] - nodes.y[0])) / 2, 0)
 
@@ -308,13 +365,19 @@ export function fitCamera(
   let distance = 0
   const relative = new Vector3()
   for (const point of fitted) {
-    relative.copy(point).sub(target)
+    relative.copy(point.position).sub(target)
     // Along the view axis, positive towards the camera.
     const towards = relative.dot(zAxis)
+    // A label covering a fixed fraction of the frame is the same as a frustum
+    // that much narrower, at every distance -- so it divides the tangent
+    // rather than adding to the offset. Capped so a pathological label cannot
+    // push the solve to infinity.
+    const marginX = Math.min(point.marginX ?? 0, 0.35)
+    const marginY = Math.min(point.marginY ?? 0, 0.35)
     distance = Math.max(
       distance,
-      towards + (Math.abs(relative.dot(xAxis)) + padX) / tanX,
-      towards + (Math.abs(relative.dot(yAxis)) + padY) / tanY,
+      towards + (Math.abs(relative.dot(xAxis)) + padX) / (tanX * (1 - marginX)),
+      towards + (Math.abs(relative.dot(yAxis)) + padY) / (tanY * (1 - marginY)),
     )
   }
 

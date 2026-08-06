@@ -1,7 +1,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import R3fForceGraph, { type GraphMethods } from "r3f-forcegraph"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type Fog, type Object3D, Vector2, Vector3 } from "three"
+import { type Fog, type Object3D, type Sprite, Vector2, Vector3 } from "three"
 
 import type { GraphEdge, GraphNode } from "@/client"
 import {
@@ -9,18 +9,26 @@ import {
   type Bbox,
   depthOf,
   dragDelta,
+  type FitPoint,
   FOV,
   fitCamera,
   fitDirection,
   type GraphMode,
   introPose,
+  labelHeightPx,
   makeRig,
   orbitCamera,
   panCamera,
+  screenLabelScale,
   zoomBy,
 } from "./camera"
 import type { GraphPalette } from "./colors"
-import { makeLabelSprite, shortLabel } from "./labels"
+import {
+  LABEL_INK_INSET,
+  labelAspect,
+  makeLabelSprite,
+  shortLabel,
+} from "./labels"
 import { edgeKey, type Neighborhood } from "./model"
 
 /**
@@ -44,6 +52,30 @@ const LABEL_LIMIT = 250
 const DRAG_SLOP = 3
 /** Duration of the 3D opening camera move. Skipped under reduced motion. */
 const INTRO_MS = 1400
+
+/**
+ * **Decision (task 0053): a 3D label's size means nothing, deliberately.**
+ *
+ * Every label is drawn at exactly `LABEL_PX` pixels tall, whatever its node's
+ * degree, type, selection state or distance from the camera. Before this the
+ * size was whatever perspective made it, which read as emphasis and encoded
+ * only proximity -- a viewer's eye went to the nearest node rather than the
+ * one that mattered.
+ *
+ * The alternative considered was to let size carry *something* real, degree
+ * being the obvious candidate. It was rejected because 3D node scale already
+ * encodes degree (task 0050, see `nodeVal`). Two visual channels for one
+ * quantity is redundant at best; two channels for two different quantities, in
+ * the same picture, at the same time, is unreadable. Size means one thing in
+ * this view and it is the node, not the text.
+ *
+ * What emphasis 3D labels do carry is carried elsewhere: colour (a dimmed
+ * label is outside the current selection) and *presence* -- which label wins a
+ * collision is decided by `labelRank` below.
+ */
+const LABEL_PX = 20
+/** Clearance kept between two drawn labels, in pixels. */
+const LABEL_GAP = 3
 
 export type SceneNode = GraphNode & {
   x?: number
@@ -80,8 +112,50 @@ declare global {
       cameraDepth(id: string): number | null
       depthSpread(): number
       coverage(): { fill: number; inside: number }
+      labels(): {
+        id: string
+        visible: boolean
+        x: number
+        y: number
+        widthPx: number
+        heightPx: number
+      }[]
     }
   }
+}
+
+/** A built label sprite, and what the declutter pass needs to place it. */
+type LabelEntry = { sprite: Sprite; aspect: number; offsetY: number }
+
+type Rect = { left: number; right: number; top: number; bottom: number }
+
+/**
+ * The pixel box a label's *ink* occupies on screen, given its anchor.
+ *
+ * Not the sprite's box: the texture carries transparent padding around the
+ * glyphs (see `LABEL_INK_INSET`), and counting that as solid would hide labels
+ * that never visually touch. `LABEL_GAP` is then added back as deliberate
+ * clearance, so the two numbers stay separable -- one is a fact about the
+ * texture, the other is a choice about how close is too close.
+ *
+ * The anchor is the label's bottom centre, which is where a screen-space
+ * sprite with `center = (0.5, 0)` sits.
+ */
+function labelInkRect(x: number, y: number, height: number, aspect: number) {
+  const inset = height * LABEL_INK_INSET
+  const halfWidth = (height * aspect) / 2 - inset + LABEL_GAP
+  return {
+    left: x - halfWidth,
+    right: x + halfWidth,
+    top: y - height + inset - LABEL_GAP,
+    bottom: y - inset + LABEL_GAP,
+  }
+}
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return (
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+  )
 }
 
 function graphObjectOf(object: Object3D | null): ThreeGraphObject | null {
@@ -371,22 +445,152 @@ function Scene(props: SceneProps) {
     [selectedId, highlight, is3d, degrees],
   )
 
+  /**
+   * The built label sprites, by node id, so the declutter pass can reach them
+   * without walking the scene graph every frame.
+   */
+  const labelSprites = useRef(new Map<string, LabelEntry>())
+
+  useEffect(() => {
+    const sprites = labelSprites.current
+    if (!showLabels) {
+      sprites.clear()
+      return
+    }
+    const live = new Set(data.nodes.map((node) => node.id))
+    for (const id of [...sprites.keys()]) {
+      if (!live.has(id)) sprites.delete(id)
+    }
+  }, [data, showLabels])
+
   const nodeThreeObject = useCallback(
     (node: SceneNode) => {
       if (!showLabels) return null as unknown as Object3D
       const dimmed = Boolean(selectedId) && !highlight.nodeIds.has(node.id)
+      const text = shortLabel(node.label || node.id)
       // Sprites are billboards, so labels face the camera in 3D for free --
       // which is the property 3D needs and 2D never exercised.
+      //
+      // 3D additionally draws them in screen space, at one fixed pixel height
+      // (see `LABEL_PX`). 2D is left exactly as it was: under an orthographic
+      // camera a world-space sprite is already uniform, and its growing with
+      // the zoom is the right behaviour for a diagram you read flat.
+      //
+      // The viewport is read from a *ref*, and deliberately is not a
+      // dependency of this callback. Making it one rebuilds every node object
+      // whenever the canvas resizes, which is both wasteful and enough churn
+      // to break the settling handshake on a mode switch -- the pixel height
+      // is re-applied per frame in `declutterLabels` instead.
       const sprite = makeLabelSprite(
-        shortLabel(node.label || node.id),
+        text,
         dimmed ? palette.dim : palette.foreground,
-        6,
+        is3d ? screenLabelScale(camera, sizeRef.current, LABEL_PX) : 6,
+        // The halo is the 3D backdrop token, so a label reads as if it were
+        // sitting on the empty scene however much geometry it happens to
+        // cross. Both are theme tokens; neither is a literal.
+        { screenSpace: is3d, halo: is3d ? palette.space : undefined },
       )
-      sprite.position.set(0, nodeVal(node) ** (1 / 3) * 4 + 3.5, 0)
+      const offsetY = nodeVal(node) ** (1 / 3) * 4 + 3.5
+      sprite.position.set(0, offsetY, 0)
+      // Registered in both modes: 2D never runs the declutter pass, but the
+      // introspection below has to be able to report that it did not.
+      labelSprites.current.set(node.id, {
+        sprite,
+        aspect: labelAspect(text),
+        offsetY,
+      })
       return sprite
     },
-    [showLabels, palette, selectedId, highlight, nodeVal],
+    [showLabels, palette, selectedId, highlight, nodeVal, is3d, camera],
   )
+
+  /**
+   * **Decision (task 0053): which label survives a collision.**
+   *
+   * Not the nearest to the camera -- that was the old, accidental rule and the
+   * whole complaint. The order here is the order the *reading task* cares
+   * about ("check a fact against its evidence", task 0044): whatever is
+   * selected, then its neighbours, then the `Process` that contains
+   * everything, then hubs by degree. Depth is not in it.
+   *
+   * A real collision pass was chosen over the cheaper options (a zoom
+   * threshold, or labelling only the selection and its neighbours) because
+   * those all fail the binding constraint: with nothing selected, a 25-node
+   * graph would show no text at all, which is a worse view than the one being
+   * fixed. A collision pass instead hides the *minimum* that has to go, and
+   * hidden labels come back as soon as zooming or orbiting parts them.
+   */
+  const labelRank = useCallback(
+    (node: SceneNode) => {
+      if (node.id === selectedId) return 1e9
+      if (selectedId && highlight.nodeIds.has(node.id)) return 1e8
+      const degree = degrees.get(node.id) ?? 0
+      return (node.type === "Process" ? 1e4 : 0) + degree
+    },
+    [selectedId, highlight, degrees],
+  )
+
+  /**
+   * Hide the labels that would be drawn on top of one another.
+   *
+   * Run from `useFrame`, so it costs nothing once the view has settled and
+   * stopped rendering; it never calls `invalidate` itself, so it cannot keep
+   * the loop alive. Above `LABEL_LIMIT` there are no labels at all and this
+   * returns immediately -- which is why the 1200-node settling spec is
+   * unaffected. Below it the pass is a sort plus a greedy scan over at most
+   * 250 rectangles.
+   */
+  const declutterLabels = useCallback(() => {
+    if (!is3d || !showLabels) return
+    const { width, height } = sizeRef.current
+    // The pixel height, re-derived from the live viewport: this is also where
+    // a resize reaches the labels (see `nodeThreeObject`).
+    const scaleY = screenLabelScale(camera, sizeRef.current, LABEL_PX)
+    const projected = new Vector3()
+    const candidates: { sprite: Sprite; rank: number; rect: Rect }[] = []
+
+    for (const node of data.nodes) {
+      const entry = labelSprites.current.get(node.id)
+      if (!entry) continue
+      entry.sprite.scale.set(scaleY * entry.aspect, scaleY, 1)
+      if (node.x === undefined) {
+        entry.sprite.visible = false
+        continue
+      }
+      projected
+        .set(node.x, (node.y ?? 0) + entry.offsetY, node.z ?? 0)
+        .project(camera)
+      if (projected.z > 1) {
+        entry.sprite.visible = false
+        continue
+      }
+      const x = (projected.x * 0.5 + 0.5) * width
+      const y = (-projected.y * 0.5 + 0.5) * height
+      const rect = labelInkRect(x, y, LABEL_PX, entry.aspect)
+      if (
+        rect.right < 0 ||
+        rect.left > width ||
+        rect.bottom < 0 ||
+        rect.top > height
+      ) {
+        entry.sprite.visible = false
+        continue
+      }
+      candidates.push({ sprite: entry.sprite, rank: labelRank(node), rect })
+    }
+
+    candidates.sort((a, b) => b.rank - a.rank)
+    const kept: Rect[] = []
+    for (const candidate of candidates) {
+      const clash = kept.some((rect) => rectsOverlap(rect, candidate.rect))
+      candidate.sprite.visible = !clash
+      if (!clash) kept.push(candidate.rect)
+    }
+  }, [is3d, showLabels, data, camera, labelRank])
+
+  // Registered after the camera frame above, so it sees the pose this frame
+  // will actually be drawn with -- including the last frame of the intro move.
+  useFrame(declutterLabels)
 
   const linkColor = useCallback(
     (link: SceneLink) => {
@@ -412,15 +616,36 @@ function Scene(props: SceneProps) {
     const bbox = graphRef.current?.getGraphBbox()
     if (!bbox) return
     // The drawn box and the node positions inside it: the fit needs both, and
-    // what separates them is the room the labels take (see `fitCamera`).
-    const points = data.nodes
+    // what separates them is the room the node spheres take (see `fitCamera`).
+    // A 3D label no longer shows up in the drawn box at all, so each point
+    // also carries the fraction of the frame its own label will cover.
+    const points: FitPoint[] = data.nodes
       .filter((node) => node.x !== undefined)
-      .map(positionOf)
+      .map((node) => {
+        const position = positionOf(node)
+        if (!is3d || !showLabels) return { position }
+        const aspect = labelAspect(shortLabel(node.label || node.id))
+        return {
+          position,
+          marginX: (LABEL_PX * aspect) / Math.max(size.width, 1),
+          marginY: (LABEL_PX * 2) / Math.max(size.height, 1),
+        }
+      })
     fitCamera(mode, camera, rig.current, size, bbox as Bbox, points)
     onZoomChange(rig.current.zoom)
     updateFog()
     invalidate()
-  }, [mode, camera, size, data, invalidate, onZoomChange, updateFog])
+  }, [
+    mode,
+    is3d,
+    showLabels,
+    camera,
+    size,
+    data,
+    invalidate,
+    onZoomChange,
+    updateFog,
+  ])
 
   /**
    * Reframe when the canvas changes size (task 0052).
@@ -716,11 +941,51 @@ function Scene(props: SceneProps) {
           inside: inside / total,
         }
       },
+      /**
+       * The label sprites as drawn (task 0053): whether each survived the
+       * declutter pass, where its anchor projects to, and its size in pixels.
+       *
+       * Size in *pixels* is the point. "Label size no longer encodes camera
+       * distance" is only a testable claim once the drawn size is readable
+       * from outside, and a WebGL canvas offers no other way to read it.
+       *
+       * `x`/`y` are the centre of the drawn ink and `widthPx`/`heightPx` its
+       * extent -- the same box `labelInkRect` gives the declutter pass, minus
+       * its clearance, so "these two labels overlap" means the same thing to a
+       * spec as it does to the renderer.
+       */
+      labels: () => {
+        const projected = new Vector3()
+        const out = []
+        for (const node of data.nodes) {
+          const entry = labelSprites.current.get(node.id)
+          if (!entry || node.x === undefined) continue
+          projected
+            .set(node.x, (node.y ?? 0) + entry.offsetY, node.z ?? 0)
+            .project(camera)
+          const drawn = labelHeightPx(mode, camera, size, entry.sprite.scale.y)
+          const rect = labelInkRect(
+            (projected.x * 0.5 + 0.5) * size.width,
+            (-projected.y * 0.5 + 0.5) * size.height,
+            drawn,
+            entry.aspect,
+          )
+          out.push({
+            id: node.id,
+            visible: entry.sprite.visible,
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+            widthPx: rect.right - rect.left - 2 * LABEL_GAP,
+            heightPx: rect.bottom - rect.top - 2 * LABEL_GAP,
+          })
+        }
+        return out
+      },
     }
     return () => {
       window.__ariadneGraph = undefined
     }
-  }, [data, camera, size, raycaster, scene])
+  }, [data, camera, size, raycaster, scene, mode])
 
   // The camera is created by the Canvas, so the rig's zoom has to be pushed
   // onto it once on mount -- otherwise the first wheel event zooms from a

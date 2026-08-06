@@ -36,6 +36,49 @@ async function readCoverage(page: Page) {
   return coverage
 }
 
+/**
+ * The label sprites the renderer currently holds (task 0053).
+ *
+ * `x`/`y` are the centre of the label's drawn ink in canvas pixels and
+ * `widthPx`/`heightPx` its extent, so a spec can reason about size uniformity
+ * and overlap without asserting a single pixel *coordinate* -- every assertion
+ * below is on a relation between labels, not on where any one of them landed.
+ */
+type LabelInfo = {
+  id: string
+  visible: boolean
+  x: number
+  y: number
+  widthPx: number
+  heightPx: number
+}
+
+async function readLabels(page: Page): Promise<LabelInfo[]> {
+  const labels = await page.evaluate(() => window.__ariadneGraph?.labels())
+  if (!labels) throw new Error("the graph exposes no labels")
+  return labels
+}
+
+function labelRect(label: LabelInfo) {
+  return {
+    left: label.x - label.widthPx / 2,
+    right: label.x + label.widthPx / 2,
+    top: label.y - label.heightPx / 2,
+    bottom: label.y + label.heightPx / 2,
+  }
+}
+
+function labelsOverlap(a: LabelInfo, b: LabelInfo): boolean {
+  const one = labelRect(a)
+  const two = labelRect(b)
+  return (
+    one.left < two.right &&
+    two.left < one.right &&
+    one.top < two.bottom &&
+    two.top < one.bottom
+  )
+}
+
 async function readState(page: Page): Promise<GraphState> {
   const raw = await page
     .getByTestId("graph-canvas")
@@ -552,6 +595,10 @@ test.describe("graph view: 3D mode", () => {
     const state = await readState(page)
     expect(state.nodes).toBe(1200)
     expect(state.settled).toBe(true)
+    // Past `LABEL_LIMIT` there are no labels at all, so the declutter pass of
+    // task 0053 has nothing to do: the per-frame cost it adds is zero at
+    // exactly the density where settling is hardest to keep.
+    expect(await readLabels(page)).toEqual([])
   })
 
   test("makes no off-host network requests in 3D", async ({ page }) => {
@@ -808,5 +855,157 @@ test.describe("graph view: maximise and panels", () => {
     )
     expect((await readState(page)).mode).toBe("3d")
     await expect(detail).toHaveAttribute("data-node-id", selected!)
+  })
+})
+
+/**
+ * Label sizing and decluttering (task 0053).
+ *
+ * The defect: 3D labels were world-space sprites, so their drawn size was a
+ * function of distance to the camera and read as emphasis while encoding only
+ * proximity. These specs run in the configuration the defect was found in --
+ * 1600x1000, maximised, both panels collapsed -- and assert the two properties
+ * that replace it: one label size, and no two labels drawn on top of each
+ * other, while still labelling enough of the graph to read a fact off it.
+ */
+test.describe("graph view: labels", () => {
+  test.describe.configure({ timeout: 120_000 })
+  test.use({ viewport: { width: 1600, height: 1000 } })
+
+  /**
+   * A mounted scene, not merely a settled one.
+   *
+   * Switching mode remounts the canvas, and `settled` is published by the view
+   * *around* it -- so it can still read `true` from the mode just left while
+   * the new scene has not yet republished its introspection. Waiting for the
+   * handle is what makes the difference observable.
+   */
+  async function waitForScene(page: Page) {
+    await expect
+      .poll(async () => page.evaluate(() => Boolean(window.__ariadneGraph)), {
+        timeout: 30_000,
+      })
+      .toBe(true)
+    await waitForSettled(page)
+  }
+
+  /** Maximised with both panels collapsed: the demo view, and the worst case. */
+  async function openWide(page: Page) {
+    await gotoGraph(page)
+    await page.getByTestId("maximise-toggle").click()
+    await page.getByTestId("left-panel-toggle").click()
+    await page.getByTestId("right-panel-toggle").click()
+    await expect(page.getByTestId("graph-panel-right")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    )
+    await waitForScene(page)
+  }
+
+  async function switchTo3d(page: Page) {
+    await page.getByTestId("mode-toggle").click()
+    await expect.poll(async () => (await readState(page)).mode).toBe("3d")
+    await waitForScene(page)
+    // The opening camera move runs after the layout stops, and the declutter
+    // pass is only correct for the pose actually drawn -- so read the labels
+    // once the scene has genuinely stopped changing, not merely settled once.
+    await page.waitForTimeout(2000)
+    await waitForSettled(page)
+  }
+
+  test("3D label size does not encode camera distance", async ({ page }) => {
+    await openWide(page)
+    await switchTo3d(page)
+
+    // The premise: there really is depth for a size to have varied with.
+    expect(
+      await page.evaluate(() => window.__ariadneGraph?.depthSpread()),
+    ).toBeGreaterThan(0)
+
+    const drawn = (await readLabels(page)).filter((label) => label.visible)
+    expect(drawn.length).toBeGreaterThan(1)
+
+    const heights = drawn.map((label) => label.heightPx)
+    // One size for every label, whatever its distance from the camera.
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.5)
+    // ...and still legible rather than solved by shrinking to nothing.
+    expect(Math.min(...heights)).toBeGreaterThan(9)
+  })
+
+  test("3D labels do not draw on top of each other", async ({ page }) => {
+    await openWide(page)
+    await switchTo3d(page)
+
+    const drawn = (await readLabels(page)).filter((label) => label.visible)
+    expect(drawn.length).toBeGreaterThan(1)
+
+    const collisions: string[] = []
+    for (let i = 0; i < drawn.length; i += 1) {
+      for (let j = i + 1; j < drawn.length; j += 1) {
+        if (labelsOverlap(drawn[i], drawn[j])) {
+          collisions.push(`${drawn[i].id} / ${drawn[j].id}`)
+        }
+      }
+    }
+    expect(collisions).toEqual([])
+  })
+
+  test("3D still labels most of a small graph", async ({ page }) => {
+    await openWide(page)
+    await switchTo3d(page)
+
+    const labels = await readLabels(page)
+    const drawn = labels.filter((label) => label.visible)
+    // The binding constraint: decluttering may not turn the default reading
+    // view into an unlabelled blob. Hiding everything until hover would pass
+    // the overlap spec above and be a worse view.
+    expect(drawn.length / labels.length).toBeGreaterThan(0.6)
+  })
+
+  test("a selected node and its neighbours keep their labels in 3D", async ({
+    page,
+  }) => {
+    await openWide(page)
+    await switchTo3d(page)
+
+    // Reopen the panels: selecting is what this is about, and the detail
+    // panel is where the evidence the selection exists to check lives.
+    await page.getByTestId("left-panel-toggle").click()
+    await page.getByTestId("right-panel-toggle").click()
+    await page.getByTestId("node-list-item").first().click()
+    const detail = page.getByTestId("node-detail")
+    await expect(detail).toHaveAttribute("data-node-id", /.+/)
+    const selected = await detail.getAttribute("data-node-id")
+
+    // Which labels survive a collision is decided by what the node means to
+    // the current reading task, never by how near the camera it happens to be.
+    await expect
+      .poll(
+        async () =>
+          (await readLabels(page)).find((label) => label.id === selected)
+            ?.visible,
+      )
+      .toBe(true)
+  })
+
+  test("2D labels every node, as it always has", async ({ page }) => {
+    await openWide(page)
+    expect((await readState(page)).mode).toBe("2d")
+
+    const labels = await readLabels(page)
+    expect(labels.length).toBeGreaterThan(1)
+    expect(labels.every((label) => label.visible)).toBe(true)
+  })
+
+  test("the 3D fit still frames the graph with the new labels", async ({
+    page,
+  }) => {
+    await openWide(page)
+    const flat = await readCoverage(page)
+    await switchTo3d(page)
+
+    const solid = await readCoverage(page)
+    expect(solid.inside).toBeCloseTo(1, 5)
+    expect(solid.fill).toBeGreaterThan(flat.fill * 0.7)
   })
 })

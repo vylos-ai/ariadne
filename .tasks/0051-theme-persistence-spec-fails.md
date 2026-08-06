@@ -19,8 +19,12 @@ doing, and it is neither:
 
 - First seen during task 0049's verification run and reported as a flake, on the
   grounds that an isolated re-run of the file passed 17/17.
-- Re-checked on 2026-08-06 after task 0050: it fails in a full run **and** in
-  isolation, so it is reproducible rather than intermittent.
+- Re-checked on 2026-08-06 after task 0050: it failed in a full run **and** in
+  isolation, twice, which looked like reproducible rather than intermittent.
+- Then **passed** in a full suite run later the same day (task 0053's gate,
+  98/98). So it is genuinely intermittent, and the earlier "reproducible"
+  reading was wrong — two failures in a row is not proof of determinism any
+  more than one pass is proof of a fix.
 - Confirmed **not** caused by 0050 by stashing that task's entire frontend diff
   and re-running: it fails identically without those changes. Same failure, same
   line.
