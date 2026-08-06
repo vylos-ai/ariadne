@@ -98,6 +98,29 @@ Whichever is chosen, the outcome must be that a developer who runs the suite
 while something else is using the instance gets either a correct result or a
 clear message — never a plausible-looking wrong answer.
 
+### A second face of the same problem: `graph.spec.ts` seeds nothing
+
+Found 2026-08-06. The Playwright graph suite reads whatever the dev Neo4j
+happens to hold and asserts *gold-graph* content against it — "Inspect returned
+item" must exist, the landscape must show exactly one `Process`
+(`frontend/tests/graph.spec.ts:98`, `:134`). There is no seeding step anywhere:
+no `beforeAll`, no fixture load, nothing.
+
+So the suite passes only while the shared dev store coincidentally contains the
+gold graph. Loading a real extracted graph to look at the UI — an ordinary thing
+to do, and the reason the view exists — turns two specs red, with a failure
+message about process counts that says nothing about the actual cause. Loading
+nothing at all fails them too.
+
+This is the same defect as the Python side (a suite sharing a mutable store with
+whatever else is using it) and should be fixed by the same decision, not
+separately. Whatever isolation this task lands on has to cover the frontend
+suite: it needs a known graph, seeded by the run, torn down after.
+
+Task 0049 solved exactly this shape on the Postgres side — a setup project
+records the baseline, a teardown project restores it — and is worth reading as a
+precedent before choosing an approach here.
+
 ## Acceptance Criteria
 
 - [ ] Option 1 (per-run database) confirmed available or ruled out on Neo4j 5

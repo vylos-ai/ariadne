@@ -111,6 +111,25 @@ You can also run your tests in UI mode to see the browser and interact with it r
 bunx playwright test --ui
 ```
 
+### Test users and cleanup
+
+The suite creates a user per spec through `tests/utils/random.ts` +
+`tests/utils/privateApi.ts`. **There is no dedicated test database** — those
+users land in the *dev* Postgres of the running stack, the same rows the admin
+UI lists. A Playwright teardown project (`tests/users.teardown.ts`, wired via
+`teardown: 'cleanup'` on the `setup` project in `playwright.config.ts`) sweeps
+them afterwards; because it is a teardown, it runs even when specs fail, and it
+asserts the `user` table came back to the baseline `tests/users.setup.ts`
+recorded before the run.
+
+Since it runs against dev data, the deletion predicate is the only thing between
+a test run and real local accounts. It lives in `tests/utils/cleanup.ts`
+(`isTestUserEmail`), matches only the exact `test_<random>@example.com` shape,
+and excludes `FIRST_SUPERUSER` twice over — once in the predicate, once as a
+hard guard in `deleteUsers`. It deliberately does *not* filter on
+`is_superuser`: `admin.spec.ts` promotes some of its test users, and filtering
+those out is how they leak. Keep it narrow.
+
 To stop and remove the Docker Compose stack and clean the data created in tests, use the following command:
 
 ```bash

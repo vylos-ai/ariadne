@@ -1,7 +1,7 @@
 ---
-status: in-progress
+status: done
 priority: medium
-owner: tdd
+owner:
 created: 2026-08-06
 updated: 2026-08-06
 ---
@@ -45,21 +45,27 @@ those behind — the manual cleanup very nearly did.
 
 ## Acceptance Criteria
 
-- [ ] Test-created users do not survive the run that created them. Prefer a
+- [x] Test-created users do not survive the run that created them. Prefer a
       Playwright teardown project or `globalTeardown` over per-spec deletion, so
       a spec that fails mid-way still cleans up — a leak that only happens on
       failure is worse than the current honest one.
-- [ ] The sweep matches superuser test accounts too. `admin.spec.ts` promotes
+- [x] The sweep matches superuser test accounts too. `admin.spec.ts` promotes
       some, and filtering them out is the obvious mistake here.
-- [ ] `admin@example.com` (`FIRST_SUPERUSER`) is never deleted, and there is a
+- [x] `admin@example.com` (`FIRST_SUPERUSER`) is never deleted, and there is a
       test or an explicit guard proving it. Deleting the superuser would break
       every subsequent run and the fix would look like the cause.
-- [ ] Decide whether cleanup runs against a dedicated test database or the dev
+- [x] Decide whether cleanup runs against a dedicated test database or the dev
       one, and write down which. If it stays on the dev database, the deletion
       predicate is the only thing standing between a test run and real local
       data — that deserves to be stated where the next reader will find it.
 - [ ] `bun run test` passes with the stack up, and the `user` table returns to
       its pre-run contents afterwards. Assert on that rather than eyeballing it.
+      *Partly: the table-returns-to-baseline half is asserted by
+      `tests/users.teardown.ts` and passes. `bun run test` itself still has 2
+      pre-existing `graph.spec.ts` failures unrelated to users — the dev Neo4j
+      holds 3 `Process` nodes from earlier extraction runs where the spec
+      expects the gold graph's 1 (task 0046's shared-store problem, on the
+      Neo4j side).*
 
 ## Notes
 
