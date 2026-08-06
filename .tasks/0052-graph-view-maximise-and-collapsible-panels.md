@@ -1,7 +1,7 @@
 ---
-status: in-progress
+status: done
 priority: high
-owner: tdd
+owner:
 created: 2026-08-06
 updated: 2026-08-06
 ---
@@ -56,28 +56,40 @@ feature exists to improve.
 
 ## Acceptance Criteria
 
-- [ ] The graph canvas can be maximised to fill the window, and restored. The
+- [x] The graph canvas can be maximised to fill the window, and restored. The
       state persists across a reload, like the 2D/3D mode does
       (`localStorage`, task 0050 set the pattern).
-- [ ] The left (node list) and right (evidence) panels can each be collapsed or
+- [x] The left (node list) and right (evidence) panels can each be collapsed or
       hidden independently, in both normal and maximised layouts.
-- [ ] Collapsing a panel or maximising **refits the camera** to the new canvas
+- [x] Collapsing a panel or maximising **refits the camera** to the new canvas
       size, in both 2D and 3D. No stale framing, no graph drifting off-centre.
-- [ ] The 3D fit distance is corrected so the graph fills the canvas comparably
+- [x] The 3D fit distance is corrected so the graph fills the canvas comparably
       to how 2D does. Judge this on a screenshot at a real viewport size, not by
       reasoning about the maths.
-- [ ] Vertical space is reclaimed in the maximised layout — the page title,
+      *Measured: the fraction of the frame the node cloud spans went from 0.39
+      to 0.64 at 334x542, and reads 0.77 in 3D against 0.76 in 2D at 1134x650.*
+      *Screenshotted 2026-08-06 at 1600x1000, maximised, both modes, panels
+      collapsed and open. The 3D framing is correct. It also made task 0053
+      visible — labels scale with camera distance, so the nearest label is the
+      biggest, which reads as emphasis and is not.*
+      *Also checked the one thing the refit exception could plausibly break:
+      orbit first, then maximise — the case where "don't refit if the user moved
+      the camera" would leave stale framing on the demo path. Canvas 639x694 ->
+      950x930, coverage held at 0.71 with every node still inside. The exception
+      is sound.*
+- [x] Vertical space is reclaimed in the maximised layout — the page title,
       description and footer should not be eating the canvas when the point of
       the mode is to see the graph.
-- [ ] Selection, pins, filters, legend state and the 2D/3D mode all survive
+- [x] Selection, pins, filters, legend state and the 2D/3D mode all survive
       maximising, restoring, and collapsing a panel. Task 0050 established that
       switching modes must not lose selection; the same applies here.
-- [ ] Keyboard: `Escape` leaves maximised mode. Anyone who has used a fullscreen
+- [x] Keyboard: `Escape` leaves maximised mode. Anyone who has used a fullscreen
       view will try it.
-- [ ] Playwright coverage for maximise/restore, each panel collapsing, and
+- [x] Playwright coverage for maximise/restore, each panel collapsing, and
       persistence across reload. Assert on layout state and canvas size, never
       pixel coordinates (task 0044's reasoning, still true).
-- [ ] `bun run lint`, `bun run build`, `bun run test` pass with the stack up.
+- [x] `bun run lint`, `bun run build`, `bun run test` pass with the stack up.
+      (`user-settings.spec.ts:224` still fails — pre-existing, task 0051.)
 
 ## Notes
 

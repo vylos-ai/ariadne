@@ -3,7 +3,12 @@ import {
   AlertTriangle,
   Box,
   Layers,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
+  PanelRightOpen,
   Share2,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -20,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 import type { GraphMode } from "./camera"
 import { useGraphPalette } from "./colors"
 import { GraphScene } from "./GraphScene"
@@ -39,6 +45,9 @@ import { NodeDetail } from "./NodeDetail"
 const PROCESS_KEY = "ariadne.graph.process"
 const VIEW_KEY = "ariadne.graph.view"
 const MODE_KEY = "ariadne.graph.mode"
+const MAXIMISED_KEY = "ariadne.graph.maximised"
+const LEFT_PANEL_KEY = "ariadne.graph.panel.left"
+const RIGHT_PANEL_KEY = "ariadne.graph.panel.right"
 
 function useStoredState(storage: Storage, key: string, fallback: string) {
   const [value, setValue] = useState(() => storage.getItem(key) ?? fallback)
@@ -64,6 +73,28 @@ function useGraphMode() {
   const [value, setValue] = useStoredState(localStorage, MODE_KEY, "2d")
   const mode: GraphMode = value === "3d" ? "3d" : "2d"
   return [mode, setValue] as const
+}
+
+/**
+ * A remembered on/off choice about the *shape of the view* (task 0052).
+ *
+ * `localStorage` for the same reason the 2D/3D mode uses it: whether the
+ * canvas is maximised and whether the panels are open is a standing
+ * preference, not a property of one tab. Someone who has set up a demo view
+ * wants to still have it after a reload.
+ */
+function useLayoutFlag(key: string, fallback: boolean) {
+  const [value, setValue] = useStoredState(
+    localStorage,
+    key,
+    fallback ? "1" : "0",
+  )
+  const on = value === "1"
+  const set = useCallback(
+    (next: boolean) => setValue(next ? "1" : "0"),
+    [setValue],
+  )
+  return [on, set] as const
 }
 
 /** Physics animation is exactly what this media query is about. */
@@ -98,6 +129,9 @@ export function GraphView() {
   const [processId, setProcessId] = useSessionState(PROCESS_KEY, ALL_PROCESSES)
   const [view, setView] = useSessionState(VIEW_KEY, "graph")
   const [mode, setMode] = useGraphMode()
+  const [maximised, setMaximised] = useLayoutFlag(MAXIMISED_KEY, false)
+  const [leftHidden, setLeftHidden] = useLayoutFlag(LEFT_PANEL_KEY, false)
+  const [rightHidden, setRightHidden] = useLayoutFlag(RIGHT_PANEL_KEY, false)
   const [hidden, setHidden] = useState<Set<string>>(
     () => new Set(DEFAULT_HIDDEN_TYPES),
   )
@@ -189,6 +223,17 @@ export function GraphView() {
     [view, setProcessId, setView],
   )
 
+  // Escape leaves maximised mode: anyone who has used a full-screen view will
+  // try it, and there is no other way out if the pointer is on the canvas.
+  useEffect(() => {
+    if (!maximised) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMaximised(false)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [maximised, setMaximised])
+
   const onTogglePin = useCallback((id: string) => {
     setPinned((current) =>
       current.includes(id)
@@ -252,14 +297,32 @@ export function GraphView() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Process graph</h1>
-        <p className="text-muted-foreground">
-          Every node and edge in the store. Select a node to see its neighbours
-          and the evidence behind them.
-        </p>
-      </div>
+    /*
+     * Maximised is a CSS layout, not the Fullscreen API (task 0052): it needs
+     * no user gesture, behaves the same in every browser and under Playwright,
+     * and leaves the app's own chrome addressable underneath rather than
+     * handing the window to the compositor.
+     */
+    <div
+      data-testid="graph-view"
+      data-maximised={maximised}
+      className={
+        maximised
+          ? "bg-background fixed inset-0 z-50 flex flex-col gap-2 p-3"
+          : "flex flex-col gap-4"
+      }
+    >
+      {/* The title and the description are the vertical space the maximised
+          mode exists to reclaim, so they are what it drops. */}
+      {!maximised && (
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Process graph</h1>
+          <p className="text-muted-foreground">
+            Every node and edge in the store. Select a node to see its
+            neighbours and the evidence behind them.
+          </p>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <Select value={processId} onValueChange={setProcessId}>
@@ -314,68 +377,138 @@ export function GraphView() {
           {showLegend ? "Hide legend" : "Show legend"}
         </Button>
 
+        {/* The canvas is the product, so the control that gives it the whole
+            window sits in the toolbar rather than behind a menu. With the
+            panel state remembered, the demo view is two clicks the first time
+            and one thereafter. */}
+        <Button
+          variant={maximised ? "default" : "outline"}
+          size="sm"
+          data-testid="maximise-toggle"
+          aria-pressed={maximised}
+          onClick={() => setMaximised(!maximised)}
+        >
+          {maximised ? (
+            <Minimize2 className="size-4" />
+          ) : (
+            <Maximize2 className="size-4" />
+          )}
+          {maximised ? "Restore" : "Maximise"}
+        </Button>
+
         <span className="text-muted-foreground ml-auto text-sm tabular-nums">
           {visible.nodes.length} nodes / {visible.edges.length} edges
         </span>
       </div>
 
-      <div className="grid min-h-[34rem] gap-4 lg:h-[calc(100vh-19rem)] lg:grid-cols-[15rem_1fr_22rem]">
-        <aside className="flex min-h-0 flex-col gap-2 rounded-lg border p-2">
-          <Input
-            placeholder="Find a node…"
-            value={search}
-            data-testid="node-search"
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <ul className="min-h-0 flex-1 overflow-y-auto text-sm">
-            {nodeList.map((node) => (
-              <li key={node.id}>
-                <button
-                  type="button"
-                  data-testid="node-list-item"
-                  data-selected={node.id === selectedId}
-                  data-related={
-                    selectedId !== null &&
-                    node.id !== selectedId &&
-                    highlight.nodeIds.has(node.id)
-                  }
-                  onClick={() => onSelect(node.id)}
-                  className="hover:bg-accent data-[selected=true]:bg-accent flex w-full items-center gap-2 rounded px-1.5 py-1 text-left"
+      {/* Flex rather than a grid so a collapsed panel is one width class on
+          the panel itself; the canvas takes whatever is left. */}
+      <div
+        className={cn(
+          "flex min-h-0 flex-col gap-4 lg:flex-row",
+          maximised ? "flex-1" : "min-h-[34rem] lg:h-[calc(100vh-19rem)]",
+        )}
+      >
+        <aside
+          data-testid="graph-panel-left"
+          data-collapsed={leftHidden}
+          className={cn(
+            "flex min-h-0 shrink-0 flex-col gap-2 rounded-lg border",
+            leftHidden ? "lg:w-11" : "p-2 lg:w-60",
+          )}
+        >
+          {leftHidden ? (
+            <button
+              type="button"
+              data-testid="left-panel-toggle"
+              aria-label="Show the node list"
+              aria-expanded={false}
+              onClick={() => setLeftHidden(false)}
+              className="hover:bg-accent text-muted-foreground flex flex-1 flex-col items-center gap-2 rounded-lg p-2"
+            >
+              <PanelLeftOpen className="size-4 shrink-0" />
+              <span className="hidden text-xs [writing-mode:vertical-rl] lg:inline">
+                Nodes
+              </span>
+            </button>
+          ) : (
+            <>
+              <div className="flex items-center gap-1">
+                <Input
+                  placeholder="Find a node…"
+                  value={search}
+                  data-testid="node-search"
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="left-panel-toggle"
+                  aria-label="Hide the node list"
+                  aria-expanded={true}
+                  onClick={() => setLeftHidden(true)}
                 >
-                  <NodeTypeSwatch type={node.type} />
-                  <span className="truncate">{node.label}</span>
-                </button>
-              </li>
-            ))}
-            {nodeList.length === 0 && (
-              <li className="text-muted-foreground p-2 italic">
-                No nodes match.
-              </li>
-            )}
-          </ul>
+                  <PanelLeftClose className="size-4" />
+                </Button>
+              </div>
+              <ul className="min-h-0 flex-1 overflow-y-auto text-sm">
+                {nodeList.map((node) => (
+                  <li key={node.id}>
+                    <button
+                      type="button"
+                      data-testid="node-list-item"
+                      data-selected={node.id === selectedId}
+                      data-related={
+                        selectedId !== null &&
+                        node.id !== selectedId &&
+                        highlight.nodeIds.has(node.id)
+                      }
+                      onClick={() => onSelect(node.id)}
+                      className="hover:bg-accent data-[selected=true]:bg-accent flex w-full items-center gap-2 rounded px-1.5 py-1 text-left"
+                    >
+                      <NodeTypeSwatch type={node.type} />
+                      <span className="truncate">{node.label}</span>
+                    </button>
+                  </li>
+                ))}
+                {nodeList.length === 0 && (
+                  <li className="text-muted-foreground p-2 italic">
+                    No nodes match.
+                  </li>
+                )}
+              </ul>
+            </>
+          )}
         </aside>
 
         <div
-          className="bg-background relative min-h-[24rem] overflow-hidden rounded-lg border"
+          className="bg-background relative min-h-[24rem] min-w-0 flex-1 overflow-hidden rounded-lg border"
           data-testid="graph-canvas"
           data-graph-state={graphState}
         >
-          <GraphScene
-            nodes={visible.nodes}
-            edges={visible.edges}
-            palette={palette}
-            mode={mode}
-            selectedId={selectedId}
-            highlight={highlight}
-            reducedMotion={reducedMotion}
-            pinnedIds={pinned}
-            settled={settled}
-            onSelect={onSelect}
-            onSettledChange={setSettled}
-            onZoomChange={setZoom}
-            onPinnedChange={setPinned}
-            onHover={setHovered}
-          />
+          {/* Absolutely positioned so the renderer contributes no intrinsic
+              width. three sizes the `<canvas>` in explicit pixels, which in
+              normal flow becomes a min-content floor -- the layout could then
+              only ever grow, and a panel re-opening would push the page wider
+              instead of taking the space back. */}
+          <div className="absolute inset-0">
+            <GraphScene
+              nodes={visible.nodes}
+              edges={visible.edges}
+              palette={palette}
+              mode={mode}
+              selectedId={selectedId}
+              highlight={highlight}
+              reducedMotion={reducedMotion}
+              pinnedIds={pinned}
+              settled={settled}
+              onSelect={onSelect}
+              onSettledChange={setSettled}
+              onZoomChange={setZoom}
+              onPinnedChange={setPinned}
+              onHover={setHovered}
+            />
+          </div>
 
           {showLegend && (
             <div className="absolute top-2 right-2">
@@ -402,18 +535,64 @@ export function GraphView() {
           </div>
         </div>
 
-        <aside className="min-h-0 overflow-hidden rounded-lg border">
-          {selectedId ? (
-            <NodeDetail
-              nodeId={selectedId}
-              pinned={pinned.includes(selectedId)}
-              onSelect={onSelect}
-              onTogglePin={onTogglePin}
-            />
+        {/* Provenance is the trust boundary (CLAUDE.md), so this panel never
+            disappears without leaving a labelled way back: collapsed, it is a
+            rail that says "Evidence" and reopens on a click. */}
+        <aside
+          data-testid="graph-panel-right"
+          data-collapsed={rightHidden}
+          className={cn(
+            "flex min-h-0 shrink-0 flex-col overflow-hidden rounded-lg border",
+            rightHidden ? "lg:w-11" : "lg:w-88",
+          )}
+        >
+          {rightHidden ? (
+            <button
+              type="button"
+              data-testid="right-panel-toggle"
+              aria-label="Show the evidence panel"
+              aria-expanded={false}
+              onClick={() => setRightHidden(false)}
+              className="hover:bg-accent text-muted-foreground flex flex-1 flex-col items-center gap-2 rounded-lg p-2"
+            >
+              <PanelRightOpen className="size-4 shrink-0" />
+              <span className="hidden text-xs [writing-mode:vertical-rl] lg:inline">
+                Evidence
+              </span>
+            </button>
           ) : (
-            <div className="text-muted-foreground p-4 text-sm">
-              Select a node to see its facts and the evidence behind them.
-            </div>
+            <>
+              <div className="flex items-center gap-2 border-b px-2 py-1">
+                <span className="text-muted-foreground text-xs tracking-wide uppercase">
+                  Evidence
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ml-auto"
+                  data-testid="right-panel-toggle"
+                  aria-label="Hide the evidence panel"
+                  aria-expanded={true}
+                  onClick={() => setRightHidden(true)}
+                >
+                  <PanelRightClose className="size-4" />
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {selectedId ? (
+                  <NodeDetail
+                    nodeId={selectedId}
+                    pinned={pinned.includes(selectedId)}
+                    onSelect={onSelect}
+                    onTogglePin={onTogglePin}
+                  />
+                ) : (
+                  <div className="text-muted-foreground p-4 text-sm">
+                    Select a node to see its facts and the evidence behind them.
+                  </div>
+                )}
+              </div>
+            </>
           )}
         </aside>
       </div>

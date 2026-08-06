@@ -79,6 +79,7 @@ declare global {
       nodePosition(id: string): { x: number; y: number; z: number } | null
       cameraDepth(id: string): number | null
       depthSpread(): number
+      coverage(): { fill: number; inside: number }
     }
   }
 }
@@ -410,11 +411,38 @@ function Scene(props: SceneProps) {
   const fitToGraph = useCallback(() => {
     const bbox = graphRef.current?.getGraphBbox()
     if (!bbox) return
-    fitCamera(mode, camera, rig.current, size, bbox as Bbox)
+    // The drawn box and the node positions inside it: the fit needs both, and
+    // what separates them is the room the labels take (see `fitCamera`).
+    const points = data.nodes
+      .filter((node) => node.x !== undefined)
+      .map(positionOf)
+    fitCamera(mode, camera, rig.current, size, bbox as Bbox, points)
     onZoomChange(rig.current.zoom)
     updateFog()
     invalidate()
-  }, [mode, camera, size, invalidate, onZoomChange, updateFog])
+  }, [mode, camera, size, data, invalidate, onZoomChange, updateFog])
+
+  /**
+   * Reframe when the canvas changes size (task 0052).
+   *
+   * Collapsing a side panel or maximising the view hands the renderer a
+   * different rectangle, and a fit computed for the old one is simply wrong in
+   * the new one -- cropped when it grows narrower, marooned in the middle when
+   * it grows wider. `useThree().size` is r3f's own resize observation, so this
+   * covers every cause: panels, the app sidebar, the window.
+   *
+   * A camera the *user* has moved is left alone. Their framing is a deliberate
+   * choice, and yanking it back to the whole graph because a panel closed
+   * would be a worse failure than the stale framing this fixes.
+   */
+  const lastFitSize = useRef({ width: 0, height: 0 })
+  useEffect(() => {
+    const previous = lastFitSize.current
+    if (previous.width === size.width && previous.height === size.height) return
+    lastFitSize.current = { width: size.width, height: size.height }
+    if (previous.width === 0 || userMovedCamera.current) return
+    fitToGraph()
+  }, [size, fitToGraph])
 
   /** The meshes have finished rebuilding: paint them. */
   const handleFinishUpdate = useCallback(() => {
@@ -653,6 +681,40 @@ function Scene(props: SceneProps) {
         const zs = data.nodes.map((node) => node.z ?? 0)
         if (zs.length === 0) return 0
         return Math.max(...zs) - Math.min(...zs)
+      },
+      /**
+       * How much of the frame the drawn graph occupies, and whether any of it
+       * has fallen outside (task 0052).
+       *
+       * Both numbers are read off the projection, so they mean the same thing
+       * under an orthographic and a perspective camera -- which is exactly
+       * what "3D should fill the canvas comparably to 2D" needs in order to
+       * be a testable claim rather than an opinion about a screenshot.
+       */
+      coverage: () => {
+        let minX = Number.POSITIVE_INFINITY
+        let maxX = Number.NEGATIVE_INFINITY
+        let minY = Number.POSITIVE_INFINITY
+        let maxY = Number.NEGATIVE_INFINITY
+        let inside = 0
+        let total = 0
+        for (const node of data.nodes) {
+          if (node.x === undefined) continue
+          const projected = positionOf(node).project(camera)
+          total += 1
+          if (Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1) {
+            inside += 1
+          }
+          minX = Math.min(minX, projected.x)
+          maxX = Math.max(maxX, projected.x)
+          minY = Math.min(minY, projected.y)
+          maxY = Math.max(maxY, projected.y)
+        }
+        if (total === 0) return { fill: 0, inside: 0 }
+        return {
+          fill: Math.max(maxX - minX, maxY - minY) / 2,
+          inside: inside / total,
+        }
       },
     }
     return () => {

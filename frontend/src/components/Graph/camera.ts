@@ -37,6 +37,15 @@ export const FOV = 50
  */
 const FIT_DIRECTION = new Vector3(0.62, 0.42, 1).normalize()
 
+/**
+ * Breathing room left around the fitted graph in 3D (task 0052).
+ *
+ * Small on purpose: the fit below already reserves the space the labels need,
+ * so this is not a guess at how much text overhangs a node. It is only there
+ * so the outermost node does not sit exactly on the frame edge.
+ */
+const FIT_MARGIN = 1.04
+
 export type Bbox = {
   x: [number, number]
   y: [number, number]
@@ -199,13 +208,37 @@ export function panCamera(
   camera.updateMatrixWorld()
 }
 
+/** The axis-aligned box a set of points spans. */
+function pointsBbox(points: Vector3[]): Bbox {
+  const min = new Vector3(Infinity, Infinity, Infinity)
+  const max = new Vector3(-Infinity, -Infinity, -Infinity)
+  for (const point of points) {
+    min.min(point)
+    max.max(point)
+  }
+  return { x: [min.x, max.x], y: [min.y, max.y], z: [min.z, max.z] }
+}
+
 /**
  * Frame the whole graph.
  *
- * 2D reads a zoom off the bounding box against the viewport, as it always
- * has. 3D turns the box into a bounding sphere and solves for the distance at
- * which it fills the frustum -- the perspective equivalent, and the number the
- * published `zoom` is then relative to.
+ * 2D reads a zoom off the drawn bounding box against the viewport, as it
+ * always has. 3D solves for the distance at which every node -- plus the room
+ * its label needs -- lands inside the frustum.
+ *
+ * **Why 3D works from the nodes and 2D from the box** (task 0052; 3D used to
+ * fit a bounding *sphere* around the box and filled about a third of the
+ * canvas). Under an orthographic camera aligned with the box, the box's
+ * extremes and the point cloud's extremes are the same thing, so there is
+ * nothing to gain. Under a perspective camera looking along a diagonal they
+ * are not: the silhouette of the box is set by corners that no node is
+ * anywhere near, and every one of those empty corners is paid for as margin.
+ * Fitting the nodes themselves is both tighter and exact.
+ *
+ * `bbox` still comes from `getGraphBbox()`, which measures every drawn
+ * geometry, label sprites included; the difference between it and the box the
+ * node positions span is how much room the labels need, and that is carried
+ * into the 3D fit as padding rather than thrown away.
  */
 export function fitCamera(
   mode: GraphMode,
@@ -213,6 +246,7 @@ export function fitCamera(
   rig: Rig,
   size: { width: number; height: number },
   bbox: Bbox,
+  points: Vector3[],
 ) {
   const center = new Vector3(
     (bbox.x[0] + bbox.x[1]) / 2,
@@ -232,20 +266,75 @@ export function fitCamera(
     return
   }
 
-  const depth = Math.max(bbox.z[1] - bbox.z[0], 1)
-  const radius = Math.max(Math.hypot(width, height, depth) / 2, 1)
   const perspective = camera as PerspectiveCamera
   const halfFov = MathUtils.degToRad(perspective.fov) / 2
-  // Fit vertically, then widen if the viewport is narrower than it is tall.
-  const aspect = Math.max(perspective.aspect, 0.1)
-  const effective = Math.min(halfFov, Math.atan(Math.tan(halfFov) * aspect))
-  rig.target.copy(center)
-  rig.fitDistance = (radius / Math.sin(effective)) * 1.08
+  // The aspect of the canvas we are fitting to, not whatever the camera was
+  // last configured with -- on a resize this runs before r3f updates it.
+  const aspect = Math.max(size.width / Math.max(size.height, 1), 0.1)
+  const tanY = Math.tan(halfFov)
+  const tanX = tanY * aspect
+
+  // The camera basis for a `lookAt` from `target + FIT_DIRECTION * distance`:
+  // three's local +Z points back towards the camera.
+  const zAxis = FIT_DIRECTION.clone()
+  const xAxis = new Vector3().crossVectors(new Vector3(0, 1, 0), zAxis)
+  if (xAxis.lengthSq() < 1e-6) xAxis.set(1, 0, 0)
+  xAxis.normalize()
+  const yAxis = new Vector3().crossVectors(zAxis, xAxis).normalize()
+
+  // Fall back to the box's own corners when there are no points to fit.
+  const fitted =
+    points.length > 0
+      ? points
+      : ([] as Vector3[]).concat(
+          ...bbox.x.map((cx) =>
+            bbox.y.flatMap((cy) => bbox.z.map((cz) => new Vector3(cx, cy, cz))),
+          ),
+        )
+
+  // How far the drawing overruns the nodes, per axis. Labels are billboards,
+  // so their overhang is horizontal on screen whatever the camera is doing --
+  // which is why the world-space x/y padding maps onto the screen axes.
+  const nodes = pointsBbox(fitted)
+  const padX = Math.max((width - (nodes.x[1] - nodes.x[0])) / 2, 0)
+  const padY = Math.max((height - (nodes.y[1] - nodes.y[0])) / 2, 0)
+
+  const target = new Vector3(
+    (nodes.x[0] + nodes.x[1]) / 2,
+    (nodes.y[0] + nodes.y[1]) / 2,
+    (nodes.z[0] + nodes.z[1]) / 2,
+  )
+
+  let distance = 0
+  const relative = new Vector3()
+  for (const point of fitted) {
+    relative.copy(point).sub(target)
+    // Along the view axis, positive towards the camera.
+    const towards = relative.dot(zAxis)
+    distance = Math.max(
+      distance,
+      towards + (Math.abs(relative.dot(xAxis)) + padX) / tanX,
+      towards + (Math.abs(relative.dot(yAxis)) + padY) / tanY,
+    )
+  }
+
+  // A floor at the graph's own radius. On a very wide canvas the solve above
+  // is free to come in close enough that perspective starts to distort the
+  // shape it is meant to be showing; this stops short of that.
+  const radius =
+    Math.hypot(
+      nodes.x[1] - nodes.x[0],
+      nodes.y[1] - nodes.y[0],
+      nodes.z[1] - nodes.z[0],
+    ) / 2
+
+  rig.target.copy(target)
+  rig.fitDistance = Math.max(distance * FIT_MARGIN, radius * 1.2, 1)
   rig.zoom = 1
   camera.position
-    .copy(center)
+    .copy(target)
     .add(FIT_DIRECTION.clone().multiplyScalar(rig.fitDistance))
-  camera.lookAt(center)
+  camera.lookAt(target)
   camera.updateMatrixWorld()
   perspective.near = Math.max(rig.fitDistance / 200, 0.5)
   perspective.far = rig.fitDistance * 12

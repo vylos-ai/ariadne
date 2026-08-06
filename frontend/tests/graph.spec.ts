@@ -21,6 +21,21 @@ type GraphState = {
   mode: "2d" | "3d"
 }
 
+/**
+ * How much of the canvas the drawn graph actually occupies (task 0052).
+ *
+ * `fill` is the larger of the graph's projected width/height as a fraction of
+ * the frame, `inside` the fraction of nodes projected within it. Together they
+ * say "the graph fills the canvas and nothing is off-screen" without asserting
+ * a single pixel coordinate -- which is the only way to state the framing
+ * contract for a WebGL view.
+ */
+async function readCoverage(page: Page) {
+  const coverage = await page.evaluate(() => window.__ariadneGraph?.coverage())
+  if (!coverage) throw new Error("the graph exposes no coverage")
+  return coverage
+}
+
 async function readState(page: Page): Promise<GraphState> {
   const raw = await page
     .getByTestId("graph-canvas")
@@ -550,5 +565,248 @@ test.describe("graph view: 3D mode", () => {
 
     await goto3d(page)
     expect(offHost).toEqual([])
+  })
+})
+
+/**
+ * Maximise, collapsible panels, and the framing that follows from them
+ * (task 0052).
+ *
+ * The canvas is the product, so these specs are about how many pixels it gets
+ * and what the camera does with them. As everywhere else in this file, nothing
+ * asserts a pixel *coordinate*: the assertions are on layout state
+ * (`data-maximised`, `data-collapsed`), on canvas *size*, and on the coverage
+ * numbers above.
+ */
+test.describe("graph view: maximise and panels", () => {
+  test.describe.configure({ timeout: 120_000 })
+
+  /** The rendered canvas, which is what maximising and collapsing grow. */
+  async function canvasSize(page: Page) {
+    const box = await canvasBox(page)
+    return { width: box.width, height: box.height }
+  }
+
+  test("maximising fills the window and restores again, and persists", async ({
+    page,
+  }) => {
+    await gotoGraph(page)
+    const before = await canvasSize(page)
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "false",
+    )
+
+    await page.getByTestId("maximise-toggle").click()
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "true",
+    )
+
+    // Vertical space is reclaimed: the page heading is gone in this mode.
+    await expect(
+      page.getByRole("heading", { name: "Process graph" }),
+    ).toBeHidden()
+
+    await expect
+      .poll(async () => (await canvasSize(page)).height)
+      .toBeGreaterThan(before.height)
+
+    // The choice survives a reload, like the 2D/3D mode does.
+    await page.reload()
+    await expect(page.getByTestId("graph-canvas")).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "true",
+    )
+    await waitForSettled(page)
+
+    await page.getByTestId("maximise-toggle").click()
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "false",
+    )
+    await expect
+      .poll(async () => (await canvasSize(page)).height)
+      .toBeLessThan(before.height + 1)
+  })
+
+  test("Escape leaves maximised mode", async ({ page }) => {
+    await gotoGraph(page)
+    await page.getByTestId("maximise-toggle").click()
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "true",
+    )
+
+    await page.keyboard.press("Escape")
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "false",
+    )
+  })
+
+  test("each side panel collapses and expands independently", async ({
+    page,
+  }) => {
+    await gotoGraph(page)
+    const full = await canvasSize(page)
+
+    const left = page.getByTestId("graph-panel-left")
+    const right = page.getByTestId("graph-panel-right")
+    await expect(left).toHaveAttribute("data-collapsed", "false")
+    await expect(right).toHaveAttribute("data-collapsed", "false")
+
+    await page.getByTestId("left-panel-toggle").click()
+    await expect(left).toHaveAttribute("data-collapsed", "true")
+    await expect(right).toHaveAttribute("data-collapsed", "false")
+    // The list itself is gone, but the way back is not.
+    await expect(page.getByTestId("node-search")).toBeHidden()
+    await expect(page.getByTestId("left-panel-toggle")).toBeVisible()
+    await expect
+      .poll(async () => (await canvasSize(page)).width)
+      .toBeGreaterThan(full.width)
+
+    const oneCollapsed = await canvasSize(page)
+    await page.getByTestId("right-panel-toggle").click()
+    await expect(right).toHaveAttribute("data-collapsed", "true")
+    // Evidence is the trust boundary: collapsing it must stay reversible.
+    await expect(page.getByTestId("right-panel-toggle")).toBeVisible()
+    await expect
+      .poll(async () => (await canvasSize(page)).width)
+      .toBeGreaterThan(oneCollapsed.width)
+
+    await page.getByTestId("left-panel-toggle").click()
+    await expect(left).toHaveAttribute("data-collapsed", "false")
+    await expect(page.getByTestId("node-search")).toBeVisible()
+    await page.getByTestId("right-panel-toggle").click()
+    await expect(right).toHaveAttribute("data-collapsed", "false")
+    await expect
+      .poll(async () => (await canvasSize(page)).width)
+      .toBeLessThan(full.width + 1)
+  })
+
+  test("the collapsed panels persist across a reload", async ({ page }) => {
+    await gotoGraph(page)
+    await page.getByTestId("left-panel-toggle").click()
+    await page.getByTestId("right-panel-toggle").click()
+
+    await page.reload()
+    await expect(page.getByTestId("graph-canvas")).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId("graph-panel-left")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    )
+    await expect(page.getByTestId("graph-panel-right")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    )
+  })
+
+  test("collapsing a panel refits the camera in 2D", async ({ page }) => {
+    await gotoGraph(page)
+    const before = await canvasSize(page)
+
+    await page.getByTestId("left-panel-toggle").click()
+    await page.getByTestId("right-panel-toggle").click()
+    await page.getByTestId("maximise-toggle").click()
+    await expect
+      .poll(async () => (await canvasSize(page)).width)
+      .toBeGreaterThan(before.width)
+
+    // The graph is reframed for the canvas it now has: nothing off-screen,
+    // and it still fills the frame rather than shrinking into a corner.
+    await expect
+      .poll(async () => (await readCoverage(page)).inside)
+      .toBeCloseTo(1, 5)
+    expect((await readCoverage(page)).fill).toBeGreaterThan(0.5)
+  })
+
+  test("collapsing a panel refits the camera in 3D", async ({ page }) => {
+    await gotoGraph(page)
+    await page.getByTestId("mode-toggle").click()
+    await expect.poll(async () => (await readState(page)).mode).toBe("3d")
+    await waitForSettled(page)
+    const before = await canvasSize(page)
+
+    await page.getByTestId("left-panel-toggle").click()
+    await page.getByTestId("right-panel-toggle").click()
+    await page.getByTestId("maximise-toggle").click()
+    await expect
+      .poll(async () => (await canvasSize(page)).width)
+      .toBeGreaterThan(before.width)
+
+    await expect
+      .poll(async () => (await readCoverage(page)).inside)
+      .toBeCloseTo(1, 5)
+    expect((await readCoverage(page)).fill).toBeGreaterThan(0.5)
+  })
+
+  /**
+   * The complaint that put this in the task: in 3D the graph sat in the middle
+   * third of the canvas while 2D fitted well. Framing quality is the thing to
+   * assert, and it is the same quantity in both modes.
+   */
+  test("the 3D view fills the canvas comparably to 2D", async ({ page }) => {
+    await gotoGraph(page)
+    const flat = await readCoverage(page)
+    expect(flat.inside).toBeCloseTo(1, 5)
+    expect(flat.fill).toBeGreaterThan(0.5)
+
+    await page.getByTestId("mode-toggle").click()
+    await expect.poll(async () => (await readState(page)).mode).toBe("3d")
+    await waitForSettled(page)
+
+    const solid = await readCoverage(page)
+    expect(solid.inside).toBeCloseTo(1, 5)
+    expect(solid.fill).toBeGreaterThan(flat.fill * 0.7)
+  })
+
+  test("selection, legend state and mode survive maximising", async ({
+    page,
+  }) => {
+    await gotoGraph(page)
+
+    // A legend change, a 3D switch and a selection.
+    await page.getByTestId("legend-toggle-Evidence").click()
+    await waitForSettled(page)
+    await page.getByTestId("mode-toggle").click()
+    await expect.poll(async () => (await readState(page)).mode).toBe("3d")
+    await waitForSettled(page)
+    await page.getByTestId("node-list-item").first().click()
+    const detail = page.getByTestId("node-detail")
+    await expect(detail).toHaveAttribute("data-node-id", /.+/)
+    const selected = await detail.getAttribute("data-node-id")
+    const nodes = (await readState(page)).nodes
+
+    await page.getByTestId("maximise-toggle").click()
+    await page.getByTestId("left-panel-toggle").click()
+    await expect(page.getByTestId("graph-panel-left")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    )
+
+    const state = await readState(page)
+    expect(state.mode).toBe("3d")
+    expect(state.nodes).toBe(nodes)
+    expect(state.highlighted).toBeGreaterThan(1)
+    await expect(page.getByTestId("legend-toggle-Evidence")).toHaveAttribute(
+      "data-hidden",
+      "false",
+    )
+    // The evidence panel is still showing the same node.
+    await expect(detail).toHaveAttribute("data-node-id", selected!)
+
+    await page.keyboard.press("Escape")
+    await expect(page.getByTestId("graph-view")).toHaveAttribute(
+      "data-maximised",
+      "false",
+    )
+    expect((await readState(page)).mode).toBe("3d")
+    await expect(detail).toHaveAttribute("data-node-id", selected!)
   })
 })
