@@ -24,6 +24,17 @@ def _load_gold_store() -> InMemoryGraphStore:
     return store
 
 
+def _named_step(node_id: str, evidence_ids: list[str] | None = None) -> Node:
+    """A ProcessStep with a label -- validate reports label-less non-Evidence
+    nodes (0038), so fixtures that aren't testing that rule carry a name."""
+    return Node(
+        id=node_id,
+        type=NodeType.PROCESS_STEP,
+        properties={"name": node_id},
+        evidence_ids=evidence_ids or [],
+    )
+
+
 def test_gold_graph_has_zero_violations():
     store = _load_gold_store()
     assert validate(store) == []
@@ -49,8 +60,8 @@ def test_dangling_node_evidence_reference_is_reported():
 
 def test_dangling_edge_evidence_reference_is_reported():
     store = InMemoryGraphStore()
-    store.add_node(Node(id="step-a", type=NodeType.PROCESS_STEP))
-    store.add_node(Node(id="step-b", type=NodeType.PROCESS_STEP))
+    store.add_node(_named_step("step-a"))
+    store.add_node(_named_step("step-b"))
     store.add_edge(
         Edge(
             type=EdgeType.TRIGGERS,
@@ -70,8 +81,8 @@ def test_dangling_edge_evidence_reference_is_reported():
 
 def test_evidence_reference_pointing_at_non_evidence_node_is_reported():
     store = InMemoryGraphStore()
-    store.add_node(Node(id="step-a", type=NodeType.PROCESS_STEP))
-    store.add_node(Node(id="step-b", type=NodeType.PROCESS_STEP))
+    store.add_node(_named_step("step-a"))
+    store.add_node(_named_step("step-b"))
     store.add_edge(
         Edge(
             type=EdgeType.TRIGGERS,
@@ -120,7 +131,14 @@ def test_part_of_from_process_step_to_process_is_not_a_violation():
     store = _store_with_process_and_evidence()
     for node_type in (NodeType.PROCESS_STEP, NodeType.DECISION, NodeType.EXCEPTION):
         node_id = f"node-{node_type.value}"
-        store.add_node(Node(id=node_id, type=node_type, evidence_ids=["evidence-a"]))
+        store.add_node(
+            Node(
+                id=node_id,
+                type=node_type,
+                properties={"name": node_id},
+                evidence_ids=["evidence-a"],
+            )
+        )
         _add_part_of(store, node_id, "process-returns")
 
     assert validate(store) == []
@@ -130,7 +148,12 @@ def test_part_of_from_a_disallowed_node_type_is_reported():
     # Role/System/DataObject/Policy stay deliberately shared and unscoped.
     store = _store_with_process_and_evidence()
     store.add_node(
-        Node(id="system-erp", type=NodeType.SYSTEM, evidence_ids=["evidence-a"])
+        Node(
+            id="system-erp",
+            type=NodeType.SYSTEM,
+            properties={"name": "ERP"},
+            evidence_ids=["evidence-a"],
+        )
     )
     _add_part_of(store, "system-erp", "process-returns")
 
@@ -143,12 +166,8 @@ def test_part_of_from_a_disallowed_node_type_is_reported():
 
 def test_part_of_pointing_at_a_non_process_node_is_reported():
     store = _store_with_process_and_evidence()
-    store.add_node(
-        Node(id="step-a", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
-    )
-    store.add_node(
-        Node(id="step-b", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
-    )
+    store.add_node(_named_step("step-a", evidence_ids=["evidence-a"]))
+    store.add_node(_named_step("step-b", evidence_ids=["evidence-a"]))
     _add_part_of(store, "step-a", "step-b")
 
     violations = validate(store)
@@ -168,9 +187,7 @@ def test_a_step_may_belong_to_more_than_one_process():
             evidence_ids=["evidence-a"],
         )
     )
-    store.add_node(
-        Node(id="step-a", type=NodeType.PROCESS_STEP, evidence_ids=["evidence-a"])
-    )
+    store.add_node(_named_step("step-a", evidence_ids=["evidence-a"]))
     _add_part_of(store, "step-a", "process-returns")
     _add_part_of(store, "step-a", "process-refunds")
 
@@ -179,12 +196,50 @@ def test_a_step_may_belong_to_more_than_one_process():
 
 def test_evidenced_by_edge_with_no_evidence_ids_is_not_a_violation():
     store = InMemoryGraphStore()
-    store.add_node(Node(id="step-a", type=NodeType.PROCESS_STEP))
+    store.add_node(_named_step("step-a"))
     store.add_node(
         Node(id="evidence-a", type=NodeType.EVIDENCE, properties={"source": "x.txt"})
     )
     store.add_edge(
         Edge(type=EdgeType.EVIDENCED_BY, source="step-a", target="evidence-a")
+    )
+
+    assert validate(store) == []
+
+
+def test_non_evidence_node_without_a_resolvable_label_is_reported():
+    # Task 0038: such a node cannot be named in the vault, the UI or a query
+    # result. It is reported, never raised -- a partially labelled graph is a
+    # normal intermediate state (task 0036).
+    store = InMemoryGraphStore()
+    store.add_node(
+        Node(
+            id="step-a",
+            type=NodeType.PROCESS_STEP,
+            properties={"description": "somebody does something"},
+        )
+    )
+
+    violations = validate(store)
+
+    assert len(violations) == 1
+    assert violations[0].kind == "missing_label"
+    assert violations[0].subject == "step-a"
+
+
+def test_node_with_a_label_is_not_reported_as_missing_one():
+    store = InMemoryGraphStore()
+    store.add_node(
+        Node(id="step-a", type=NodeType.PROCESS_STEP, properties={"name": "Open RMA"})
+    )
+
+    assert validate(store) == []
+
+
+def test_evidence_node_labelled_only_by_source_is_not_reported():
+    store = InMemoryGraphStore()
+    store.add_node(
+        Node(id="ev-1", type=NodeType.EVIDENCE, properties={"source": "doc.txt"})
     )
 
     assert validate(store) == []

@@ -1,9 +1,9 @@
 ---
-status: todo
+status: review
 priority: high
-owner:
+owner: reviewer
 created: 2026-07-29
-updated: 2026-07-29
+updated: 2026-08-06
 ---
 
 # Extraction must emit a label for every node
@@ -41,38 +41,50 @@ loss.
 
 ## Acceptance Criteria
 
-- [ ] `_INSTRUCTIONS` states the contract explicitly: every node carries a short
+- [x] `_INSTRUCTIONS` states the contract explicitly: every node carries a short
       human-readable `name` (for `Evidence`, a `summary`), distinct from any
       longer `description`. Say what a good name looks like — a short noun
       phrase naming the thing ("Inspect returned item"), not a sentence.
-- [ ] `ExtractedNode` gains a `name` field so the contract is in the output
+- [x] `ExtractedNode` gains a `name` field so the contract is in the output
       schema the model is handed, not only in prose instructions. Pydantic AI
       validates against it, which is a far stronger guarantee than a request
       buried in the system prompt.
-- [ ] Decide deliberately whether `name` is required or optional in
+- [x] Decide deliberately whether `name` is required or optional in
       `ExtractedNode`, and write down why. A hard requirement gets compliance
       but invites the model to invent a name for something it should not have
       extracted at all; optional-with-instruction is weaker but honest. Prefer
       required — a node nothing can name is not usable by an agent — but the
       reasoning belongs in the code.
-- [ ] `properties` stays schema-free otherwise. Do not take this as licence to
+- [x] `properties` stays schema-free otherwise. Do not take this as licence to
       pin down the whole dict; the open shape is a deliberate CLAUDE.md decision
       and only the label is being contracted here.
-- [ ] A node that still arrives without a label is handled explicitly rather
+- [x] A node that still arrives without a label is handled explicitly rather
       than by accident — do not silently drop it, and do not synthesise a label
       from the id or from `description`. A synthesised label is a fact about the
       business that no evidence supports.
-- [ ] `_DEFAULT_PAYLOAD` and `FakeExtractionProvider` keep the suite offline and
+- [x] `_DEFAULT_PAYLOAD` and `FakeExtractionProvider` keep the suite offline and
       are updated to match the new shape.
-- [ ] **A test with label-less input.** The existing fixtures all have `name`,
+- [x] **A test with label-less input.** The existing fixtures all have `name`,
       which is exactly why this went unnoticed — add coverage where a provider
       returns nodes without one, and assert the pipeline's chosen behaviour.
 - [ ] Re-run the live extraction over the three fixture documents and confirm
       every non-`Evidence` node has a resolvable label. The unit tests prove the
       contract exists; only a live run proves the model honours it.
-- [ ] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
+- [x] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
 
 ## Notes
+
+**2026-08-06 — contract implemented and reviewed (`VERDICT: APPROVE`); held in
+`review` for the live check.** `ExtractedNode.name` is required, `_INSTRUCTIONS`
+states the contract, `_fold_name_into_properties` folds it into
+`properties["name"]` (an explicit `properties["name"]` wins), and an unlabelled
+node is kept unlabelled — never dropped, never synthesised — surfacing via task
+0038's `missing_label` violation. Baselines did not move: the baseline provider
+derives payloads from `gold_graph.json`, where labels already live in
+`properties["name"]`, so the fold is a no-op on that path.
+
+The live-run criterion is deferred, not waived. One live extraction + resolve
+over the three fixture documents settles this task and task 0038 together.
 
 Baseline metrics may move — `eval.py::_match_nodes` matches on labels via
 `_labels_match`, so changing what extraction emits changes matching. Regenerate

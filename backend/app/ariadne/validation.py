@@ -3,8 +3,9 @@
 ``Edge.__post_init__`` already refuses to construct a non-exempt edge with
 no evidence at all, so this module focuses on what construction can't catch
 once nodes/edges exist together in a graph: evidence references that don't
-resolve to any node, and evidence references that resolve to a node that
-isn't an ``Evidence`` node.
+resolve to any node, evidence references that resolve to a node that isn't
+an ``Evidence`` node, and non-``Evidence`` nodes carrying no resolvable
+label at all.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.ariadne.graph_store import GraphStore
+from app.ariadne.labels import _LABEL_KEYS, _node_label
 from app.ariadne.schema import EdgeType, NodeType
 
 _EVIDENCE_EXEMPT_EDGE_TYPES = {EdgeType.EVIDENCED_BY}
@@ -70,6 +72,28 @@ def _check_evidence_ids(
     return violations
 
 
+def _check_label(node) -> list[Violation]:
+    """A node with no resolvable label cannot be named anywhere.
+
+    Not a merge concern (0038 fixed that in ``labels``) but a provenance and
+    usability one: such a node has no caption in the vault, the UI or a query
+    result. Reported, never raised -- a partially labelled graph is a normal
+    intermediate state (task 0036).
+    """
+    if node.type == NodeType.EVIDENCE or _node_label(node):
+        return []
+    return [
+        Violation(
+            kind="missing_label",
+            subject=node.id,
+            message=(
+                f"{node.type.value} node has no resolvable label; expected one "
+                f"of {', '.join(_LABEL_KEYS)} in its properties"
+            ),
+        )
+    ]
+
+
 def _check_part_of(graph: GraphStore, edge, subject: str) -> list[Violation]:
     """A ``part_of`` edge must run from a step/decision/exception to a Process.
 
@@ -115,6 +139,7 @@ def validate(graph: GraphStore) -> list[Violation]:
 
     for node in graph.all_nodes():
         violations.extend(_check_evidence_ids(graph, node.evidence_ids, node.id))
+        violations.extend(_check_label(node))
 
     for edge in graph.all_edges():
         subject = f"{edge.type.value} edge {edge.source} -> {edge.target}"

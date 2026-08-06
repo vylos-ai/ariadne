@@ -1,9 +1,9 @@
 ---
-status: todo
+status: review
 priority: critical
-owner:
+owner: reviewer
 created: 2026-07-29
-updated: 2026-07-29
+updated: 2026-08-06
 ---
 
 # Label-less nodes must never merge
@@ -66,25 +66,25 @@ own terms.
 
 ## Acceptance Criteria
 
-- [ ] Two nodes that both lack a resolvable label **never** merge. A missing
+- [x] Two nodes that both lack a resolvable label **never** merge. A missing
       label is an absence of evidence for sameness, not evidence of sameness.
-- [ ] `_label_similarity`'s empty-vs-empty case is changed deliberately and its
+- [x] `_label_similarity`'s empty-vs-empty case is changed deliberately and its
       docstring updated to say why — it currently documents the old behaviour as
       intentional, so leaving that text in place would mislead the next reader.
-- [ ] Check every caller before changing shared code. `_label_similarity` and
+- [x] Check every caller before changing shared code. `_label_similarity` and
       `_labels_match` are used by **both** `resolution.py` and `eval.py`
       (`_match_nodes`). Confirm what the change does to eval matching and to the
       committed baseline metrics; if the baselines move, regenerate them and
       report what moved and why rather than tuning to preserve the old numbers.
-- [ ] A regression test that would have caught this: two `ProcessStep` nodes
+- [x] A regression test that would have caught this: two `ProcessStep` nodes
       with disjoint properties and no `name` must survive `resolve()` as two
       nodes. Assert on node count *and* that the survivors' properties were not
       union-merged.
-- [ ] A test at the `_cluster_nodes` level covering the transitive case — N
+- [x] A test at the `_cluster_nodes` level covering the transitive case — N
       label-less nodes of the same type must produce N clusters, not one. The
       union-find chain is what turns one bad pairwise score into total collapse,
       so cover it explicitly rather than trusting the pairwise test.
-- [ ] `validate` reports a non-`Evidence` node with no resolvable label. It is
+- [x] `validate` reports a non-`Evidence` node with no resolvable label. It is
       a real provenance and usability problem independently of merging: such a
       node cannot be named in the vault, the UI, or a query result. Report it,
       do not raise — a partially-labelled graph is a normal intermediate state
@@ -92,9 +92,21 @@ own terms.
 - [ ] Re-run the live extraction + resolve over the three fixture documents and
       confirm the ProcessStep count survives resolution. This is the check that
       actually matters; the unit tests only prove the mechanism.
-- [ ] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
+- [x] `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` pass
 
 ## Notes
+
+**2026-08-06 — mechanism fixed and reviewed (`VERDICT: APPROVE`); held in `review`
+for the live check.** `_label_similarity`'s empty branch returns `0.0`, `validate`
+reports `missing_label`, and the regression + transitive `_cluster_nodes` tests
+are in. Baselines did not move — all 25 gold-graph nodes carry labels, so the
+empty path is never taken there.
+
+The remaining criterion is deliberately **not** waived. It is deferred rather
+than skipped: task 0039 changes what extraction emits, so a live run now would
+have to be repeated after 0039 lands. One live extraction + resolve over the
+three fixture documents will settle both tasks' live criteria. Until then this
+task is not done — the unit tests prove the mechanism, not the outcome.
 
 Do **not** fix this by adding more keys to `_LABEL_KEYS`. That treats the
 symptom: the next node type or prompt change reintroduces it, and a graph that

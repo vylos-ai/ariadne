@@ -36,12 +36,23 @@ def _normalize(label: str) -> str:
 def _label_similarity(a: str, b: str) -> float:
     """Similarity ratio in [0.0, 1.0] between two normalized labels.
 
-    Empty-vs-empty (or identical) labels score 1.0; empty-vs-non-empty
-    scores 0.0. Otherwise, ``difflib.SequenceMatcher`` ratio.
+    An empty label on *either* side scores 0.0 -- including empty-vs-empty.
+    A node with no resolvable label says nothing about which entity it is,
+    and that absence is not evidence of sameness. Scoring it 1.0 (as this
+    function used to, deliberately) made every label-less node of a type
+    match every other, and ``resolution._cluster_nodes``' transitive
+    union-find then swept them all into one node: task 0038 saw 22 distinct
+    ProcessStep nodes collapse into a single mash-up in a live extraction
+    run. Below ``AMBIGUITY_FLOOR`` a pair is never even adjudicated, so a
+    label-less pair is now treated as clearly distinct rather than merely
+    ambiguous.
+
+    Identical non-empty labels score 1.0; otherwise,
+    ``difflib.SequenceMatcher`` ratio.
     """
     a, b = _normalize(a), _normalize(b)
     if not a or not b:
-        return 1.0 if a == b else 0.0
+        return 0.0
     if a == b:
         return 1.0
     return SequenceMatcher(None, a, b).ratio()

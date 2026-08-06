@@ -8,18 +8,24 @@ accidental live call fails loudly instead of hitting the network.
 
 import pydantic_ai.models as pydantic_ai_models
 import pytest
+from pydantic import ValidationError
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from app.ariadne.extraction import (
     _INSTRUCTIONS,
+    ExtractedNode,
     ExtractionPayload,
     ExtractionResult,
     FakeExtractionProvider,
     PydanticAIExtractionProvider,
 )
+from app.ariadne.graph_store import InMemoryGraphStore
+from app.ariadne.labels import _node_label
 from app.ariadne.schema import EDGE_TYPES, NODE_TYPES, Edge, EdgeType, Node, NodeType
+from app.ariadne.validation import validate
 
 
 @pytest.fixture(autouse=True)
@@ -126,11 +132,16 @@ def test_default_payload_emits_an_evidence_backed_process_with_members():
 def test_pydanticai_provider_parses_agent_output_into_schema_objects():
     payload_args = {
         "nodes": [
-            {"id": "ev-1", "type": "Evidence", "properties": {"text": "quote"}},
+            {
+                "id": "ev-1",
+                "type": "Evidence",
+                "name": "Returns note",
+                "properties": {"text": "quote"},
+            },
             {
                 "id": "step-1",
                 "type": "ProcessStep",
-                "properties": {"name": "Receive returned order"},
+                "name": "Receive returned order",
                 "evidence_ids": ["ev-1"],
             },
         ],
@@ -159,7 +170,13 @@ def test_pydanticai_provider_rejects_ungrounded_edge_via_schema_post_init():
     # evidence and a non-evidenced_by type is rejected by schema.Edge, not
     # silently accepted.
     payload_args = {
-        "nodes": [{"id": "step-1", "type": "ProcessStep", "properties": {}}],
+        "nodes": [
+            {
+                "id": "step-1",
+                "type": "ProcessStep",
+                "name": "Receive returned order",
+            }
+        ],
         "edges": [
             {
                 "type": "triggers",
@@ -201,3 +218,113 @@ def test_pydanticai_provider_sends_source_text_and_real_instructions_to_model():
     assert instructions, "expected non-empty instructions to reach the model"
     assert "slug" in instructions
     assert "evidence" in instructions
+
+
+def test_extracted_node_requires_a_name_in_the_output_schema():
+    # The label contract must live in the schema Pydantic AI validates
+    # against, not only in the prose instructions (task 0039).
+    name_field = ExtractedNode.model_fields["name"]
+
+    assert name_field.annotation is str
+    assert name_field.is_required(), "name must be required, not optional"
+    assert "name" in (name_field.description or "").lower()
+
+    with pytest.raises(ValidationError):
+        ExtractedNode(id="step-1", type="ProcessStep")
+
+
+def test_instructions_state_the_label_contract():
+    instructions = _INSTRUCTIONS.lower()
+
+    assert "short noun phrase" in instructions
+    assert "summary" in instructions  # Evidence nodes are named by a summary
+    assert "description" in instructions  # name is distinct from a description
+
+
+def test_extracted_name_becomes_the_nodes_resolvable_label():
+    payload_args = {
+        "nodes": [
+            {
+                "id": "ev-1",
+                "type": "Evidence",
+                "name": "Ops lead interview",
+                "properties": {"text": "quote"},
+            },
+            {
+                "id": "step-1",
+                "type": "ProcessStep",
+                "name": "Inspect returned item",
+                "properties": {"description": "a much longer sentence"},
+                "evidence_ids": ["ev-1"],
+            },
+        ],
+        "edges": [],
+    }
+    provider = PydanticAIExtractionProvider(
+        model=TestModel(custom_output_args=payload_args)
+    )
+
+    result = provider.extract("we inspect the returned item")
+
+    step = next(n for n in result.nodes if n.id == "step-1")
+    assert step.properties["name"] == "Inspect returned item"
+    assert step.properties["description"] == "a much longer sentence"
+    assert _node_label(step) == "Inspect returned item"
+
+
+def test_default_payload_labels_every_node():
+    result = FakeExtractionProvider().extract("anything")
+
+    for node in result.nodes:
+        assert _node_label(node), f"{node.id} has no resolvable label"
+
+
+def test_label_less_node_is_kept_unlabelled_and_reported_not_invented():
+    # A provider can still return a node with no label -- ``properties`` is
+    # deliberately schema-free, and the recorded/fake path does not go through
+    # ``ExtractedNode``. The chosen behaviour: keep it (dropping loses an
+    # evidence-backed claim), never synthesise a name from the id or the
+    # description, and let ``validate`` surface it as ``missing_label``.
+    payload = {
+        "nodes": [
+            {"id": "ev-1", "type": "Evidence", "properties": {"text": "quote"}},
+            {
+                "id": "inspect-returned-item",
+                "type": "ProcessStep",
+                "properties": {"description": "The clerk inspects the returned item."},
+                "evidence_ids": ["ev-1"],
+            },
+        ],
+        "edges": [],
+    }
+
+    result = FakeExtractionProvider(payload).extract("anything")
+
+    step = next(n for n in result.nodes if n.id == "inspect-returned-item")
+    assert _node_label(step) == "", "a label must never be synthesised"
+    assert "name" not in step.properties
+
+    graph = InMemoryGraphStore()
+    for node in result.nodes:
+        graph.add_node(node)
+    violations = validate(graph)
+
+    assert [(v.kind, v.subject) for v in violations] == [
+        ("missing_label", "inspect-returned-item")
+    ]
+
+
+def test_pydanticai_provider_rejects_a_model_response_with_an_unnamed_node():
+    # The other half of the chosen behaviour: on the LLM path the contract is
+    # enforced by pydantic before anything reaches the graph, so an unnamed
+    # node fails loudly rather than arriving label-less.
+    payload_args = {
+        "nodes": [{"id": "step-1", "type": "ProcessStep", "properties": {}}],
+        "edges": [],
+    }
+    provider = PydanticAIExtractionProvider(
+        model=TestModel(custom_output_args=payload_args)
+    )
+
+    with pytest.raises(UnexpectedModelBehavior):
+        provider.extract("some source text")

@@ -15,6 +15,7 @@ from app.ariadne.resolution import (
     AMBIGUITY_FLOOR,
     FakeAdjudicator,
     PydanticAIAdjudicator,
+    _cluster_nodes,
     resolve,
 )
 from app.ariadne.schema import Edge, EdgeType, Node, NodeType
@@ -418,3 +419,53 @@ def test_merged_count_includes_merged_away_processes():
 
 def test_ambiguity_floor_is_unchanged():
     assert AMBIGUITY_FLOOR == 0.55
+
+
+def _unlabelled_step(node_id: str, properties: dict) -> Node:
+    return Node(id=node_id, type=NodeType.PROCESS_STEP, properties=properties)
+
+
+def test_resolve_never_merges_two_steps_that_both_lack_a_label():
+    # Task 0038: a missing label is an absence of evidence for sameness, not
+    # evidence of sameness. The live run collapsed 22 ProcessStep nodes into
+    # one because empty-vs-empty labels scored a perfect match.
+    store = InMemoryGraphStore()
+    store.add_node(
+        _unlabelled_step("a-step", {"description": "Customer calls the hotline"})
+    )
+    store.add_node(_unlabelled_step("b-step", {"performer": "warehouse clerk"}))
+
+    resolved = resolve(store)
+
+    steps = sorted(resolved.by_type(NodeType.PROCESS_STEP), key=lambda n: n.id)
+    assert [node.id for node in steps] == ["a-step", "b-step"]
+    # Properties must not have been union-merged across the two steps.
+    assert steps[0].properties == {"description": "Customer calls the hotline"}
+    assert steps[1].properties == {"performer": "warehouse clerk"}
+
+
+def test_cluster_nodes_keeps_label_less_nodes_of_one_type_apart():
+    # Union-find is what turns one bad pairwise score into total collapse, so
+    # cover the transitive case explicitly: N label-less nodes of the same
+    # type must produce N clusters.
+    nodes = [
+        _unlabelled_step(f"step-{index}", {"note": f"note {index}"})
+        for index in range(5)
+    ]
+
+    clusters = _cluster_nodes(nodes)
+
+    assert len(clusters) == 5
+    assert all(len(cluster) == 1 for cluster in clusters)
+
+
+def test_cluster_nodes_never_consults_the_adjudicator_for_label_less_nodes():
+    # A label-less pair is clearly distinct, not ambiguous -- it must not even
+    # reach an adjudicator that would say yes.
+    nodes = [
+        _unlabelled_step("a-step", {"note": "one"}),
+        _unlabelled_step("b-step", {"note": "two"}),
+    ]
+    always_yes = FakeAdjudicator(affirm={frozenset({"a-step", "b-step"})})
+
+    assert len(_cluster_nodes(nodes, always_yes)) == 2

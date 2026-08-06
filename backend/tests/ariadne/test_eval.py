@@ -179,3 +179,29 @@ def test_format_report_includes_all_metrics():
     assert "Edges" in text
     assert "Grounding" in text
     assert "1.0" in text or "100" in text
+
+
+def test_label_less_candidate_does_not_count_as_matching_a_label_less_gold_node():
+    # Task 0038: two absent labels are not a match. Eval must not credit a
+    # true positive it has no evidence for.
+    candidate = InMemoryGraphStore()
+    candidate.add_node(
+        Node(
+            id="cand-step",
+            type=NodeType.PROCESS_STEP,
+            properties={"description": "somebody does something"},
+        )
+    )
+    gold = InMemoryGraphStore()
+    gold.add_node(
+        Node(
+            id="gold-step",
+            type=NodeType.PROCESS_STEP,
+            properties={"performer": "warehouse"},
+        )
+    )
+
+    report = evaluate(candidate, gold)
+
+    assert report.node_metrics.precision == 0.0
+    assert report.node_metrics.recall == 0.0
