@@ -10,6 +10,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Share2,
+  Workflow,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -28,7 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import type { GraphMode } from "./camera"
 import { useGraphPalette } from "./colors"
-import { GraphScene } from "./GraphScene"
+import { type GraphLayout, GraphScene } from "./GraphScene"
 import { Legend, NODE_TYPE_ORDER, NodeTypeSwatch } from "./legend"
 import {
   ALL_PROCESSES,
@@ -45,6 +46,7 @@ import { NodeDetail } from "./NodeDetail"
 const PROCESS_KEY = "ariadne.graph.process"
 const VIEW_KEY = "ariadne.graph.view"
 const MODE_KEY = "ariadne.graph.mode"
+const LAYOUT_KEY = "ariadne.graph.layout"
 const MAXIMISED_KEY = "ariadne.graph.maximised"
 const LEFT_PANEL_KEY = "ariadne.graph.panel.left"
 const RIGHT_PANEL_KEY = "ariadne.graph.panel.right"
@@ -73,6 +75,23 @@ function useGraphMode() {
   const [value, setValue] = useStoredState(localStorage, MODE_KEY, "2d")
   const mode: GraphMode = value === "3d" ? "3d" : "2d"
   return [mode, setValue] as const
+}
+
+/**
+ * Force or flow (task 0054).
+ *
+ * Force is the default, and stays the default: it is the layout that works on
+ * any graph, including the process *landscape* where there is no flow to
+ * follow. Flow is the better reading of a single directional process, and
+ * turning it on is the user's call for the same reason 2D/3D is -- which of
+ * the two suits a given graph is not something a heuristic on node count can
+ * tell. Stored the same way, and for the same reason: a standing preference,
+ * not a property of one tab.
+ */
+function useGraphLayout() {
+  const [value, setValue] = useStoredState(localStorage, LAYOUT_KEY, "force")
+  const layout: GraphLayout = value === "flow" ? "flow" : "force"
+  return [layout, setValue] as const
 }
 
 /**
@@ -129,6 +148,8 @@ export function GraphView() {
   const [processId, setProcessId] = useSessionState(PROCESS_KEY, ALL_PROCESSES)
   const [view, setView] = useSessionState(VIEW_KEY, "graph")
   const [mode, setMode] = useGraphMode()
+  const [layout, setLayout] = useGraphLayout()
+  const [dagLoops, setDagLoops] = useState(0)
   const [maximised, setMaximised] = useLayoutFlag(MAXIMISED_KEY, false)
   const [leftHidden, setLeftHidden] = useLayoutFlag(LEFT_PANEL_KEY, false)
   const [rightHidden, setRightHidden] = useLayoutFlag(RIGHT_PANEL_KEY, false)
@@ -183,6 +204,14 @@ export function GraphView() {
   const [lastMode, setLastMode] = useState(mode)
   if (lastMode !== mode) {
     setLastMode(mode)
+    setSettled(false)
+  }
+
+  // ...and the layout: force and flow are two different simulations over the
+  // same data, so switching is a re-run rather than a re-draw.
+  const [lastLayout, setLastLayout] = useState(layout)
+  if (lastLayout !== layout) {
+    setLastLayout(layout)
     setSettled(false)
   }
 
@@ -254,6 +283,8 @@ export function GraphView() {
     pinned,
     zoom,
     mode,
+    layout,
+    dagLoops,
   })
 
   if (isPending) {
@@ -365,6 +396,32 @@ export function GraphView() {
           <Box className="size-4" />
           {mode === "3d" ? "3D" : "2D"}
         </Button>
+
+        {/* Force or flow (task 0054). Alongside the 2D/3D toggle because it
+            is the same kind of choice: which arrangement of the same graph
+            answers the question in front of you. */}
+        <Button
+          variant={layout === "flow" ? "default" : "outline"}
+          size="sm"
+          data-testid="layout-toggle"
+          aria-pressed={layout === "flow"}
+          onClick={() => setLayout(layout === "flow" ? "force" : "flow")}
+        >
+          <Workflow className="size-4" />
+          {layout === "flow" ? "Flow" : "Force"}
+        </Button>
+
+        {/* A cycle is a finding, not a defect -- a rework loop is a cycle --
+            so the flow layout says how many it could not layer rather than
+            quietly presenting an approximation as the whole truth. */}
+        {layout === "flow" && dagLoops > 0 && (
+          <span
+            data-testid="flow-cycles"
+            className="text-muted-foreground rounded border px-2 py-1 text-xs"
+          >
+            {dagLoops} {dagLoops === 1 ? "loop" : "loops"} not layered
+          </span>
+        )}
 
         <Button
           variant="outline"
@@ -497,6 +554,7 @@ export function GraphView() {
               edges={visible.edges}
               palette={palette}
               mode={mode}
+              layout={layout}
               selectedId={selectedId}
               highlight={highlight}
               reducedMotion={reducedMotion}
@@ -507,6 +565,7 @@ export function GraphView() {
               onZoomChange={setZoom}
               onPinnedChange={setPinned}
               onHover={setHovered}
+              onDagLoops={setDagLoops}
             />
           </div>
 

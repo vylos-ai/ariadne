@@ -38,6 +38,30 @@ export const FOV = 50
 const FIT_DIRECTION = new Vector3(0.62, 0.42, 1).normalize()
 
 /**
+ * The direction the 3D camera is fitted from in **flow** mode (task 0054).
+ *
+ * Much closer to head-on, and that is the point. A flow layout is a long thin
+ * ribbon -- on the gold graph, 595 world units along the layer axis against
+ * about 90 across -- and the three-quarter view above foreshortens precisely
+ * the axis that carries all of the information, squeezing the sequence into a
+ * short diagonal band. Measured on the gold graph, this angle recovers about a
+ * tenth of the frame (coverage fill 0.58 to 0.67) and a couple of labels.
+ *
+ * Not exactly head-on, because a flow layout in 3D still has a third dimension
+ * and a dead-on camera would render it as a flat diagram with no reason to be
+ * in 3D at all. This keeps enough angle to read depth and gives the sequence
+ * the long axis of the frame.
+ *
+ * **It is not enough, and this is where 3D flow stands.** Even from here only
+ * about half the labels survive the declutter pass, against all 22 in 2D flow:
+ * 22 nodes projected along a 600-unit ribbon land close enough together that
+ * 20-pixel labels collide however the layout is tuned. That is a property of
+ * combining a layered layout with a perspective camera, not a number left
+ * untuned, and fixing it needs a design decision rather than a constant.
+ */
+const FLOW_FIT_DIRECTION = new Vector3(0.16, 0.22, 1).normalize()
+
+/**
  * Breathing room left around the fitted graph in 3D (task 0052).
  *
  * Small on purpose: the fit below already reserves the space the labels need,
@@ -304,6 +328,7 @@ export function fitCamera(
   size: { width: number; height: number },
   bbox: Bbox,
   points: FitPoint[],
+  direction: Vector3 = FIT_DIRECTION,
 ) {
   const center = new Vector3(
     (bbox.x[0] + bbox.x[1]) / 2,
@@ -316,8 +341,20 @@ export function fitCamera(
   if (mode === "2d") {
     rig.target.set(center.x, center.y, 0)
     camera.position.set(center.x, center.y, camera.position.z)
+    // `bbox` is the *drawn* box: it already contains the node spheres and, in
+    // 2D, the world-space label sprites. So this factor is breathing room and
+    // nothing else, and at 0.82 it was reserving room for the labels a second
+    // time -- about a fifth of the canvas left empty, visible as a coverage
+    // fill well below the 3D view's on the same graph.
+    //
+    // Not pushed all the way to a hairline. 3D cannot match it: its labels are
+    // a fixed pixel size, so the room they need is reserved as a fraction of
+    // the *frame* rather than as world-space padding that the fit then shrinks
+    // along with everything else. Taking 2D to 0.96 opened a gap wide enough
+    // to trip the spec that holds the two modes' framing comparable, and that
+    // spec is worth more than the last six percent.
     rig.zoom = clampZoom(
-      Math.min(size.width / width, size.height / height) * 0.82,
+      Math.min(size.width / width, size.height / height) * 0.9,
     )
     applyZoom(mode, camera, rig)
     return
@@ -331,9 +368,9 @@ export function fitCamera(
   const tanY = Math.tan(halfFov)
   const tanX = tanY * aspect
 
-  // The camera basis for a `lookAt` from `target + FIT_DIRECTION * distance`:
+  // The camera basis for a `lookAt` from `target + direction * distance`:
   // three's local +Z points back towards the camera.
-  const zAxis = FIT_DIRECTION.clone()
+  const zAxis = direction.clone()
   const xAxis = new Vector3().crossVectors(new Vector3(0, 1, 0), zAxis)
   if (xAxis.lengthSq() < 1e-6) xAxis.set(1, 0, 0)
   xAxis.normalize()
@@ -396,7 +433,7 @@ export function fitCamera(
   rig.zoom = 1
   camera.position
     .copy(target)
-    .add(FIT_DIRECTION.clone().multiplyScalar(rig.fitDistance))
+    .add(direction.clone().multiplyScalar(rig.fitDistance))
   camera.lookAt(target)
   camera.updateMatrixWorld()
   perspective.near = Math.max(rig.fitDistance / 200, 0.5)
@@ -409,8 +446,11 @@ export function fitCamera(
  * so the graph resolves into its shape rather than appearing fully formed.
  * Purely presentational, and skipped entirely under `prefers-reduced-motion`.
  */
-export function introPose(rig: Rig): { direction: Vector3; distance: number } {
-  const direction = FIT_DIRECTION.clone()
+export function introPose(
+  rig: Rig,
+  from: Vector3 = FIT_DIRECTION,
+): { direction: Vector3; distance: number } {
+  const direction = from.clone()
   const theta = Math.atan2(direction.x, direction.z) - 0.85
   const phi = Math.acos(direction.y) - 0.28
   return {
@@ -423,6 +463,7 @@ export function introPose(rig: Rig): { direction: Vector3; distance: number } {
   }
 }
 
-export function fitDirection(): Vector3 {
-  return FIT_DIRECTION.clone()
+/** The pose the fit uses, which flow mode deliberately changes. */
+export function fitDirection(flow = false): Vector3 {
+  return (flow ? FLOW_FIT_DIRECTION : FIT_DIRECTION).clone()
 }
