@@ -11,7 +11,10 @@ updated: 2026-08-06
 ## Description
 
 Task 0043 chose `r3f-forcegraph` on React Three Fiber and said "2D first, 3D as
-a follow-up". Task 0044 built the 2D view. This is that follow-up.
+a follow-up". Task 0044 built the 2D view. This is that follow-up, and it is
+**wanted unconditionally** — the open question is how good it can be made, not
+whether it earns its place. It serves two goals at once: seeing cross-process
+structure, and demoing well (see "Looking good is a real requirement" below).
 
 `GraphScene.tsx`'s own header comment states the optimistic version:
 
@@ -59,11 +62,16 @@ choice (we own the camera, per 0043) and now has to work in both modes:
       answer — the shared interaction logic is what would rot.
 - [ ] The user can switch between 2D and 3D, and the choice persists across a
       reload. Switching must not lose the current selection.
-- [ ] **2D remains the default.** It is the better view for reading a process,
-      and 0044 built it as the thing a human checks facts against. 3D is for
-      seeing cross-process structure — shared `Role`/`System`/`DataObject`
-      nodes pulling separate processes together, which is the reach CLAUDE.md
-      says the graph exists to expose.
+- [ ] **The toggle is the answer to "when does 3D help".** Do not try to decide
+      that in advance or gate 3D behind a heuristic on graph size or node type —
+      the boundary is genuinely hard to draw, and the user is better placed to
+      judge it per graph than we are in a task file. Ship both, make switching
+      cheap, let them choose.
+- [ ] 2D stays the initial default for a first-time visitor, on the narrow
+      grounds that it is the view 0044 tuned for checking a fact against its
+      evidence. That is a starting position, not a verdict on which is better —
+      once the user picks a mode it persists, and 3D is a first-class mode, not
+      a novelty behind a flag.
 - [ ] Every behaviour 0044 established still holds in **both** modes: neighbour
       highlighting, click-to-evidence, pan/zoom surviving UI toggles, drag as a
       layout constraint rather than a position override, `prefers-reduced-motion`
@@ -84,20 +92,47 @@ choice (we own the camera, per 0043) and now has to work in both modes:
       reasoning applies double here.
 - [ ] `bun run lint`, `bun run build`, and `bun run test` pass with the stack up.
 
+## Looking good is a real requirement here
+
+Stated plainly because it is easy for an engineer to treat as frivolous and
+quietly deprioritise: **3D also has to be visually striking, for demos.** This
+is the view a prospective customer sees first, and people buy what they can see.
+A graph that reads as "impressive" in a five-minute demo is doing real work for
+the project, and that is a legitimate goal alongside legibility rather than a
+tax on it.
+
+Concretely, this means the 3D mode gets deliberate visual attention and not just
+a third axis bolted onto the 2D materials:
+
+- Lighting and materials that give the scene depth — the current 2D view is
+  flat-shaded because flat is right for a diagram, and that choice does not
+  carry over.
+- Motion that reads as alive on arrival: an opening camera move or a layout that
+  visibly resolves into shape beats a static blob appearing fully formed.
+- Depth cues that make structure legible while rotating — fog or depth fade,
+  edge treatment, node scale by degree.
+- Colour still comes from `frontend/src/index.css` theme tokens, never hardcoded
+  palette classes (CLAUDE.md). Striking within the brand, not a neon exception
+  to it.
+
+The constraint this must not break: `prefers-reduced-motion` still wins, and the
+layout still settles so rendering stops. An effect that ignores either is not a
+good effect. Both are in the acceptance criteria above and neither is negotiable
+for the sake of the demo — a permanently spinning simulation is a bug that
+happens to look nice.
+
+Where the two goals genuinely conflict — a treatment that demos well but makes
+the graph harder to read — prefer the readable one *in the default view* and
+consider whether the flashier treatment belongs behind the 3D toggle. That is
+another argument for the toggle carrying the decision.
+
 ## Notes
 
-Judge this on whether it makes the graph *more readable*, not on whether it
-looks impressive. 0044 set that bar deliberately ("a human can check a fact
-against its evidence quickly") and a 3D view is the easiest place in this
-project to lose it. If the honest outcome is that 3D is worse for reading a
-single process and better only for cross-process structure, that is a fine
-result — record it and scope 3D to that use.
-
 The current live graph is 48 nodes / 108 edges, which is small enough that 3D
-buys little. Test against something denser before concluding it works;
-`LABEL_LIMIT = 250` hints at the size where the 2D view already gives up.
+buys little either way. Test against something denser — both for whether it
+stays readable and for whether it still looks good; `LABEL_LIMIT = 250` hints at
+the size where the 2D view already gives up.
 
 Related: task 0031 (UI process filter + landscape view) is the other half of
-seeing cross-process structure, and the two will interact — a process filter is
-arguably the *cheaper* way to get the same insight. Worth a look at 0031 before
-assuming 3D is the answer to that question.
+seeing cross-process structure, and the two will interact. Not a reason to
+defer this — they are complementary, and the filter should work in both modes.
