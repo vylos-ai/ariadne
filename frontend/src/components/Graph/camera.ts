@@ -31,35 +31,21 @@ export const MAX_ZOOM = 40
 export const FOV = 50
 
 /**
- * The direction the 3D camera is fitted from: a three-quarter view.
- * Straight-on would render as a flat disc and give away nothing that 2D does
- * not already say better.
+ * The direction the 3D camera is fitted from.
+ *
+ * Nearly head-on, with a modest lift. This was a three-quarter view
+ * `(0.62, 0.42, 1)`, which suited a roughly spherical cloud but is wrong for the
+ * layout the view actually has now (task 0059): the spine runs along one axis,
+ * and seen from 45° a straight line goes into deep perspective -- the near end
+ * huge, the far end tiny, most of the canvas empty.
+ *
+ * Straight-on would be worse in the other direction: the branch fan and the
+ * satellite spheres are arranged *across* the line, and a dead-front camera
+ * would collapse them onto a single point. The lift keeps that structure
+ * readable while the process still runs left to right, which is how a reader
+ * expects to find it.
  */
-const FIT_DIRECTION = new Vector3(0.62, 0.42, 1).normalize()
-
-/**
- * The direction the 3D camera is fitted from in **flow** mode (task 0054).
- *
- * Much closer to head-on, and that is the point. A flow layout is a long thin
- * ribbon -- on the gold graph, 595 world units along the layer axis against
- * about 90 across -- and the three-quarter view above foreshortens precisely
- * the axis that carries all of the information, squeezing the sequence into a
- * short diagonal band. Measured on the gold graph, this angle recovers about a
- * tenth of the frame (coverage fill 0.58 to 0.67) and a couple of labels.
- *
- * Not exactly head-on, because a flow layout in 3D still has a third dimension
- * and a dead-on camera would render it as a flat diagram with no reason to be
- * in 3D at all. This keeps enough angle to read depth and gives the sequence
- * the long axis of the frame.
- *
- * **It is not enough, and this is where 3D flow stands.** Even from here only
- * about half the labels survive the declutter pass, against all 22 in 2D flow:
- * 22 nodes projected along a 600-unit ribbon land close enough together that
- * 20-pixel labels collide however the layout is tuned. That is a property of
- * combining a layered layout with a perspective camera, not a number left
- * untuned, and fixing it needs a design decision rather than a constant.
- */
-const FLOW_FIT_DIRECTION = new Vector3(0.16, 0.22, 1).normalize()
+const FIT_DIRECTION = new Vector3(0.14, 0.34, 1).normalize()
 
 /**
  * Breathing room left around the fitted graph in 3D (task 0052).
@@ -74,55 +60,6 @@ export type Bbox = {
   x: [number, number]
   y: [number, number]
   z: [number, number]
-}
-
-/**
- * A point the fit has to keep on screen, and the room its label needs.
- *
- * `marginX`/`marginY` are fractions of the frame's half-width/half-height,
- * because that is the natural unit for a label drawn at a constant screen size
- * (task 0053): it occupies the same fraction of the frame wherever it is.
- * They are per-point rather than global so that only the nodes actually on the
- * silhouette pay for their own label, instead of every node paying for the
- * longest one in the graph.
- */
-export type FitPoint = {
-  position: Vector3
-  marginX?: number
-  marginY?: number
-}
-
-/**
- * The clip-space height a screen-space sprite needs to draw `px` pixels tall.
- *
- * Three's sprite shader multiplies the scale by the view depth when size
- * attenuation is off, which cancels the perspective divide exactly -- so a
- * sprite of scale `s` covers `s / tan(fov/2)` of NDC height whatever its
- * distance. This is the inverse of that, and `labelHeightPx` reads it back.
- */
-export function screenLabelScale(
-  camera: Camera,
-  size: { width: number; height: number },
-  px: number,
-): number {
-  const fov = (camera as PerspectiveCamera).fov ?? FOV
-  return (
-    (px * 2 * Math.tan(MathUtils.degToRad(fov) / 2)) / Math.max(size.height, 1)
-  )
-}
-
-/** The drawn height, in pixels, of a label sprite of scale `scaleY`. */
-export function labelHeightPx(
-  mode: GraphMode,
-  camera: Camera,
-  size: { width: number; height: number },
-  scaleY: number,
-): number {
-  // 2D labels are world-space sprites under an orthographic camera, so their
-  // drawn height is simply the zoom -- unchanged, and correct there already.
-  if (mode === "2d") return scaleY * (camera as OrthographicCamera).zoom
-  const fov = (camera as PerspectiveCamera).fov ?? FOV
-  return (scaleY * size.height) / (2 * Math.tan(MathUtils.degToRad(fov) / 2))
 }
 
 /**
@@ -309,17 +246,9 @@ function pointsBbox(points: Vector3[]): Bbox {
  * Fitting the nodes themselves is both tighter and exact.
  *
  * `bbox` still comes from `getGraphBbox()`, which measures every drawn
- * geometry; the difference between it and the box the node positions span is
- * the room the node spheres overrun their centres by, and that is carried into
- * the 3D fit as padding rather than thrown away.
- *
- * **Labels are no longer in that number** (task 0053). A screen-space sprite's
- * geometry is a unit quad scaled in clip space, so `getGraphBbox()` sees
- * essentially nothing of it and would happily frame the graph with the text
- * hanging off the edge. Their room is reserved instead by `FitPoint`'s
- * fractional margins, which shrink the effective frustum rather than padding
- * the world -- the right shape for something whose size does not depend on
- * where the camera ends up.
+ * geometry, label sprites included; the difference between it and the box the
+ * node positions span is how much room the labels need, and that is carried
+ * into the 3D fit as padding rather than thrown away.
  */
 export function fitCamera(
   mode: GraphMode,
@@ -327,8 +256,7 @@ export function fitCamera(
   rig: Rig,
   size: { width: number; height: number },
   bbox: Bbox,
-  points: FitPoint[],
-  direction: Vector3 = FIT_DIRECTION,
+  points: Vector3[],
 ) {
   const center = new Vector3(
     (bbox.x[0] + bbox.x[1]) / 2,
@@ -341,20 +269,8 @@ export function fitCamera(
   if (mode === "2d") {
     rig.target.set(center.x, center.y, 0)
     camera.position.set(center.x, center.y, camera.position.z)
-    // `bbox` is the *drawn* box: it already contains the node spheres and, in
-    // 2D, the world-space label sprites. So this factor is breathing room and
-    // nothing else, and at 0.82 it was reserving room for the labels a second
-    // time -- about a fifth of the canvas left empty, visible as a coverage
-    // fill well below the 3D view's on the same graph.
-    //
-    // Not pushed all the way to a hairline. 3D cannot match it: its labels are
-    // a fixed pixel size, so the room they need is reserved as a fraction of
-    // the *frame* rather than as world-space padding that the fit then shrinks
-    // along with everything else. Taking 2D to 0.96 opened a gap wide enough
-    // to trip the spec that holds the two modes' framing comparable, and that
-    // spec is worth more than the last six percent.
     rig.zoom = clampZoom(
-      Math.min(size.width / width, size.height / height) * 0.9,
+      Math.min(size.width / width, size.height / height) * 0.82,
     )
     applyZoom(mode, camera, rig)
     return
@@ -368,28 +284,28 @@ export function fitCamera(
   const tanY = Math.tan(halfFov)
   const tanX = tanY * aspect
 
-  // The camera basis for a `lookAt` from `target + direction * distance`:
+  // The camera basis for a `lookAt` from `target + FIT_DIRECTION * distance`:
   // three's local +Z points back towards the camera.
-  const zAxis = direction.clone()
+  const zAxis = FIT_DIRECTION.clone()
   const xAxis = new Vector3().crossVectors(new Vector3(0, 1, 0), zAxis)
   if (xAxis.lengthSq() < 1e-6) xAxis.set(1, 0, 0)
   xAxis.normalize()
   const yAxis = new Vector3().crossVectors(zAxis, xAxis).normalize()
 
   // Fall back to the box's own corners when there are no points to fit.
-  const fitted: FitPoint[] =
+  const fitted =
     points.length > 0
       ? points
-      : ([] as FitPoint[]).concat(
+      : ([] as Vector3[]).concat(
           ...bbox.x.map((cx) =>
-            bbox.y.flatMap((cy) =>
-              bbox.z.map((cz) => ({ position: new Vector3(cx, cy, cz) })),
-            ),
+            bbox.y.flatMap((cy) => bbox.z.map((cz) => new Vector3(cx, cy, cz))),
           ),
         )
 
-  // How far the drawing overruns the node centres, per axis.
-  const nodes = pointsBbox(fitted.map((point) => point.position))
+  // How far the drawing overruns the nodes, per axis. Labels are billboards,
+  // so their overhang is horizontal on screen whatever the camera is doing --
+  // which is why the world-space x/y padding maps onto the screen axes.
+  const nodes = pointsBbox(fitted)
   const padX = Math.max((width - (nodes.x[1] - nodes.x[0])) / 2, 0)
   const padY = Math.max((height - (nodes.y[1] - nodes.y[0])) / 2, 0)
 
@@ -402,19 +318,13 @@ export function fitCamera(
   let distance = 0
   const relative = new Vector3()
   for (const point of fitted) {
-    relative.copy(point.position).sub(target)
+    relative.copy(point).sub(target)
     // Along the view axis, positive towards the camera.
     const towards = relative.dot(zAxis)
-    // A label covering a fixed fraction of the frame is the same as a frustum
-    // that much narrower, at every distance -- so it divides the tangent
-    // rather than adding to the offset. Capped so a pathological label cannot
-    // push the solve to infinity.
-    const marginX = Math.min(point.marginX ?? 0, 0.35)
-    const marginY = Math.min(point.marginY ?? 0, 0.35)
     distance = Math.max(
       distance,
-      towards + (Math.abs(relative.dot(xAxis)) + padX) / (tanX * (1 - marginX)),
-      towards + (Math.abs(relative.dot(yAxis)) + padY) / (tanY * (1 - marginY)),
+      towards + (Math.abs(relative.dot(xAxis)) + padX) / tanX,
+      towards + (Math.abs(relative.dot(yAxis)) + padY) / tanY,
     )
   }
 
@@ -433,7 +343,7 @@ export function fitCamera(
   rig.zoom = 1
   camera.position
     .copy(target)
-    .add(direction.clone().multiplyScalar(rig.fitDistance))
+    .add(FIT_DIRECTION.clone().multiplyScalar(rig.fitDistance))
   camera.lookAt(target)
   camera.updateMatrixWorld()
   perspective.near = Math.max(rig.fitDistance / 200, 0.5)
@@ -446,11 +356,8 @@ export function fitCamera(
  * so the graph resolves into its shape rather than appearing fully formed.
  * Purely presentational, and skipped entirely under `prefers-reduced-motion`.
  */
-export function introPose(
-  rig: Rig,
-  from: Vector3 = FIT_DIRECTION,
-): { direction: Vector3; distance: number } {
-  const direction = from.clone()
+export function introPose(rig: Rig): { direction: Vector3; distance: number } {
+  const direction = FIT_DIRECTION.clone()
   const theta = Math.atan2(direction.x, direction.z) - 0.85
   const phi = Math.acos(direction.y) - 0.28
   return {
@@ -463,7 +370,6 @@ export function introPose(
   }
 }
 
-/** The pose the fit uses, which flow mode deliberately changes. */
-export function fitDirection(flow = false): Vector3 {
-  return (flow ? FLOW_FIT_DIRECTION : FIT_DIRECTION).clone()
+export function fitDirection(): Vector3 {
+  return FIT_DIRECTION.clone()
 }

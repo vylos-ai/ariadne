@@ -10,7 +10,6 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Share2,
-  Workflow,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -29,7 +28,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import type { GraphMode } from "./camera"
 import { useGraphPalette } from "./colors"
-import { type GraphLayout, GraphScene } from "./GraphScene"
+import { sequenceRanks } from "./forces"
+import { GraphScene } from "./GraphScene"
 import { Legend, NODE_TYPE_ORDER, NodeTypeSwatch } from "./legend"
 import {
   ALL_PROCESSES,
@@ -39,14 +39,15 @@ import {
   landscapeGraph,
   neighborhood,
   processOptions,
+  SPINE_TYPES,
   scopeToProcess,
+  spineGraph,
 } from "./model"
 import { NodeDetail } from "./NodeDetail"
 
 const PROCESS_KEY = "ariadne.graph.process"
 const VIEW_KEY = "ariadne.graph.view"
 const MODE_KEY = "ariadne.graph.mode"
-const LAYOUT_KEY = "ariadne.graph.layout"
 const MAXIMISED_KEY = "ariadne.graph.maximised"
 const LEFT_PANEL_KEY = "ariadne.graph.panel.left"
 const RIGHT_PANEL_KEY = "ariadne.graph.panel.right"
@@ -75,23 +76,6 @@ function useGraphMode() {
   const [value, setValue] = useStoredState(localStorage, MODE_KEY, "2d")
   const mode: GraphMode = value === "3d" ? "3d" : "2d"
   return [mode, setValue] as const
-}
-
-/**
- * Force or flow (task 0054).
- *
- * Force is the default, and stays the default: it is the layout that works on
- * any graph, including the process *landscape* where there is no flow to
- * follow. Flow is the better reading of a single directional process, and
- * turning it on is the user's call for the same reason 2D/3D is -- which of
- * the two suits a given graph is not something a heuristic on node count can
- * tell. Stored the same way, and for the same reason: a standing preference,
- * not a property of one tab.
- */
-function useGraphLayout() {
-  const [value, setValue] = useStoredState(localStorage, LAYOUT_KEY, "force")
-  const layout: GraphLayout = value === "flow" ? "flow" : "force"
-  return [layout, setValue] as const
 }
 
 /**
@@ -148,8 +132,6 @@ export function GraphView() {
   const [processId, setProcessId] = useSessionState(PROCESS_KEY, ALL_PROCESSES)
   const [view, setView] = useSessionState(VIEW_KEY, "graph")
   const [mode, setMode] = useGraphMode()
-  const [layout, setLayout] = useGraphLayout()
-  const [dagLoops, setDagLoops] = useState(0)
   const [maximised, setMaximised] = useLayoutFlag(MAXIMISED_KEY, false)
   const [leftHidden, setLeftHidden] = useLayoutFlag(LEFT_PANEL_KEY, false)
   const [rightHidden, setRightHidden] = useLayoutFlag(RIGHT_PANEL_KEY, false)
@@ -183,19 +165,45 @@ export function GraphView() {
     [scoped, hidden, view],
   )
 
+  /**
+   * The sphere's spine, and the details of the selection (task 0059).
+   *
+   * 3D only. The flat view is a reading surface where every node being present
+   * is the point; the sphere is a *structured* view where showing a Role as a
+   * peer of a ProcessStep was the thing that made it unreadable.
+   */
+  const spine = useMemo(
+    () =>
+      mode === "3d"
+        ? spineGraph(visible, selectedId)
+        : { ...visible, anchors: new Map<string, string>() },
+    [mode, visible, selectedId],
+  )
+  const spineIds = useMemo(
+    () =>
+      new Set(
+        spine.nodes
+          .filter((node) => SPINE_TYPES.has(node.type))
+          .map((n) => n.id),
+      ),
+    [spine.nodes],
+  )
+
   const counts = useMemo(() => countByType(scoped.nodes), [scoped.nodes])
+  // Over `spine`, not `visible`: highlighting must agree with what is drawn,
+  // or a selected step dims neighbours that are not on screen.
   const highlight = useMemo(
-    () => neighborhood(visible, selectedId),
-    [visible, selectedId],
+    () => neighborhood(spine, selectedId),
+    [spine, selectedId],
   )
 
   // A different set of nodes is a different simulation, so let it run again.
   // Adjusting state during render (React's documented pattern for deriving
   // from changed inputs) rather than in an effect: an effect would let one
   // frame report the old layout as settled.
-  const [lastVisible, setLastVisible] = useState(visible)
-  if (lastVisible !== visible) {
-    setLastVisible(visible)
+  const [lastVisible, setLastVisible] = useState(spine)
+  if (lastVisible !== spine) {
+    setLastVisible(spine)
     setSettled(false)
   }
 
@@ -207,17 +215,30 @@ export function GraphView() {
     setSettled(false)
   }
 
-  // ...and the layout: force and flow are two different simulations over the
-  // same data, so switching is a re-run rather than a re-draw.
-  const [lastLayout, setLastLayout] = useState(layout)
-  if (lastLayout !== layout) {
-    setLastLayout(layout)
-    setSettled(false)
-  }
-
+  /**
+   * The node list, in **process order**.
+   *
+   * It used to be sorted by type and then alphabetically, which put "Create
+   * replacement order" second and "Open RMA" fifth -- so clicking down the list
+   * jumped around the graph at random while the sphere had them in sequence.
+   * Two orderings of the same nodes, disagreeing, is worse than either.
+   *
+   * `sequenceRanks` is the same function the sphere layout places by, so the
+   * list and the scene now walk the process the same way: reading down the list
+   * moves the selection steadily from one pole to the other.
+   *
+   * It degrades correctly where there is no sequence to find -- the process
+   * landscape has no `triggers` edges at all -- because with no ranks to
+   * separate them it falls back to type, then label, which is what this did
+   * before.
+   *
+   * It lists `spine`, not `visible`, for the same reason: a list offering nodes
+   * that are not on the sphere is a list whose entries do nothing when clicked.
+   */
   const nodeList = useMemo(() => {
     const needle = search.trim().toLowerCase()
-    return visible.nodes
+    const ranks = sequenceRanks(spine.nodes, spine.edges)
+    return spine.nodes
       .filter(
         (node) =>
           !needle ||
@@ -226,9 +247,11 @@ export function GraphView() {
       )
       .sort(
         (a, b) =>
-          typeRank(a.type) - typeRank(b.type) || a.label.localeCompare(b.label),
+          (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0) ||
+          typeRank(a.type) - typeRank(b.type) ||
+          a.label.localeCompare(b.label),
       )
-  }, [visible.nodes, search])
+  }, [spine.nodes, spine.edges, search])
 
   const onToggleType = useCallback((type: string) => {
     setHidden((current) => {
@@ -272,8 +295,8 @@ export function GraphView() {
   }, [])
 
   const graphState = JSON.stringify({
-    nodes: visible.nodes.length,
-    edges: visible.edges.length,
+    nodes: spine.nodes.length,
+    edges: spine.edges.length,
     settled,
     reducedMotion,
     highlighted: selectedId ? highlight.nodeIds.size : 0,
@@ -283,8 +306,6 @@ export function GraphView() {
     pinned,
     zoom,
     mode,
-    layout,
-    dagLoops,
   })
 
   if (isPending) {
@@ -397,32 +418,6 @@ export function GraphView() {
           {mode === "3d" ? "3D" : "2D"}
         </Button>
 
-        {/* Force or flow (task 0054). Alongside the 2D/3D toggle because it
-            is the same kind of choice: which arrangement of the same graph
-            answers the question in front of you. */}
-        <Button
-          variant={layout === "flow" ? "default" : "outline"}
-          size="sm"
-          data-testid="layout-toggle"
-          aria-pressed={layout === "flow"}
-          onClick={() => setLayout(layout === "flow" ? "force" : "flow")}
-        >
-          <Workflow className="size-4" />
-          {layout === "flow" ? "Flow" : "Force"}
-        </Button>
-
-        {/* A cycle is a finding, not a defect -- a rework loop is a cycle --
-            so the flow layout says how many it could not layer rather than
-            quietly presenting an approximation as the whole truth. */}
-        {layout === "flow" && dagLoops > 0 && (
-          <span
-            data-testid="flow-cycles"
-            className="text-muted-foreground rounded border px-2 py-1 text-xs"
-          >
-            {dagLoops} {dagLoops === 1 ? "loop" : "loops"} not layered
-          </span>
-        )}
-
         <Button
           variant="outline"
           size="sm"
@@ -454,7 +449,7 @@ export function GraphView() {
         </Button>
 
         <span className="text-muted-foreground ml-auto text-sm tabular-nums">
-          {visible.nodes.length} nodes / {visible.edges.length} edges
+          {spine.nodes.length} nodes / {spine.edges.length} edges
         </span>
       </div>
 
@@ -550,22 +545,22 @@ export function GraphView() {
               instead of taking the space back. */}
           <div className="absolute inset-0">
             <GraphScene
-              nodes={visible.nodes}
-              edges={visible.edges}
+              nodes={spine.nodes}
+              edges={spine.edges}
               palette={palette}
               mode={mode}
-              layout={layout}
               selectedId={selectedId}
               highlight={highlight}
               reducedMotion={reducedMotion}
               pinnedIds={pinned}
+              spineIds={spineIds}
+              anchors={spine.anchors ?? new Map()}
               settled={settled}
               onSelect={onSelect}
               onSettledChange={setSettled}
               onZoomChange={setZoom}
               onPinnedChange={setPinned}
               onHover={setHovered}
-              onDagLoops={setDagLoops}
             />
           </div>
 

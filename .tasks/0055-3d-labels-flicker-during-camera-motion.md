@@ -1,9 +1,9 @@
 ---
-status: todo
+status: done
 priority: high
 owner:
 created: 2026-08-06
-updated: 2026-08-06
+updated: 2026-08-07
 ---
 
 # 3D labels flicker on and off while the camera moves
@@ -90,3 +90,34 @@ The introspection helper `window.__ariadneGraph.labels()` already returns
 `{ id, visible, x, y, widthPx, heightPx }` per label, which is what makes this
 measurable from a spec — the sampling loop used to characterise the bug is worth
 keeping as the regression guard.
+
+## Resolution, 2026-08-07 (task 0058)
+
+**Closed by reverting the whole label pass, not by stabilising it.** The
+owner's call: go back to the state before it. `frontend/src/components/Graph/*`
+is now identical to commit `44ed864`, so 3D draws every label again, as 2D
+always has.
+
+**And the report named a second mechanism this task missed.** "They disappear
+when they overlap with the node" is depth testing clipping a label behind a
+nearer sphere -- not the greedy re-ranking analysed above. Both were real and
+both are gone with the revert, but only one of them was ever diagnosed here.
+
+So none of the acceptance criteria above were met on their own terms --
+hysteresis was not added, the debounce was not weighed, no fade was built. They
+were all answers to "how do we keep this pass and stop it oscillating", and the
+question was withdrawn. Recorded rather than quietly deleted, because the
+analysis is right and the work becomes live again the moment decluttering
+returns.
+
+**No spec survives from this.** A flip-counting spec was written and then
+reverted with everything else, since `graph.spec.ts` went back to `44ed864` too.
+The observation behind it is still the useful residue and is recorded here
+rather than in code: every label spec 0053 shipped read a *single settled
+frame*, which is exactly why a per-frame instability passed them all. Any future
+label work needs a spec that samples across camera motion, or it will have the
+same blind spot.
+
+**The note above still stands as a warning**: drawing every label is worse than
+flicker at 150 nodes. Nothing here refutes that; it is deferred, and
+`LABEL_LIMIT` (250) is the only density guard left.

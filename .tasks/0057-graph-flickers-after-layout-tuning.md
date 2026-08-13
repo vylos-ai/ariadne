@@ -1,9 +1,9 @@
 ---
-status: todo
+status: done
 priority: high
 owner:
 created: 2026-08-06
-updated: 2026-08-06
+updated: 2026-08-07
 ---
 
 # The graph settles too slowly and too violently after the layout tuning
@@ -128,3 +128,28 @@ Do not fix this by lengthening `cooldownTime` to hide motion, or by starting the
 graph pre-settled without addressing why it moves so much — both hide the
 symptom and leave the sensitivity in place for larger graphs, where it will be
 worse.
+
+## Resolution, 2026-08-07 (task 0058)
+
+**Closed by reverting the cause rather than diagnosing it.** The owner chose to
+revert commit `4544a94` whole, which removes the tuning hypothesis 2 named --
+charge is back to d3-force's stock −30 from −1400/−900, link distance back to 30
+from 46. The 7.4–9.2 s energetic settle it describes is gone with it.
+
+**This closes the task without answering its central question.** The report's
+sharpest observation -- that the flicker *recurred* on a page nobody reloaded,
+which no settling transient can explain -- was never reproduced and never
+explained. Hypothesis 1 (an intermittent reheat path) was never audited. If
+flickering comes back on a graph that is manifestly at rest, reopen this: the
+reheat audit in the acceptance criteria is still the right first move, and
+scripted at-rest sampling is still the wrong one.
+
+What was measured after the revert, 1600×1000, gold graph, 3D: `settled: true`
+with node positions static across sampling. That is the same clean result the
+table above already reported, so it confirms nothing new about recurrence --
+stated plainly rather than dressed up as a fix.
+
+One further data point from the owner: his first look after the revert still
+showed the old behaviour, and a hard reload fixed it. Hypothesis 5 (a stale
+cached bundle) was therefore live at least once during this episode, and is
+worth ruling out first if the report ever returns.

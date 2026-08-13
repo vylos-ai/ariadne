@@ -3,7 +3,7 @@ status: done
 priority: high
 owner:
 created: 2026-08-06
-updated: 2026-08-06
+updated: 2026-08-07
 ---
 
 # 3D labels vary wildly in size and collide
@@ -91,3 +91,13 @@ Sprite scale is set where the label sprites are built in `GraphScene.tsx`; the
 camera side lives in `camera.ts` (task 0052 rewrote the fit distance and derives
 label padding from `getGraphBbox()`, so changing label sizing will interact with
 that padding — check the fit still frames the graph afterwards).
+
+## Closed, 2026-08-07
+
+**Not a defect.** The project owner's verdict: label size was never a
+complaint, and the 3D view reads fine as it is. The task was filed on the
+orchestrator's own reading of a screenshot, not on a report.
+
+The implementation (commit `d3aa7a9`) was reverted with task 0058, so
+world-space sprites are back and size varies with camera distance again. That
+is the accepted state. Closed and not to be reopened.

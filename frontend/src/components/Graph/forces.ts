@@ -1,454 +1,472 @@
+import { forceLink, forceX, forceY, forceZ } from "d3-force-3d"
+
 import type { GraphEdge, GraphNode } from "@/client"
 
 /**
- * The force layout's configuration (task 0054).
+ * Layout forces for the 3D graph.
  *
- * Before this file there was none: `GraphScene` handed `r3f-forcegraph` no
- * `d3Force`, no link distance and no charge, so the picture was d3-force's
- * stock defaults -- which are tuned for unlabelled dots, not for `nodeRelSize`
- * spheres carrying text. Nothing stopped two nodes occupying the same point,
- * and the default link distance of 30 is shorter than a single label is wide.
+ * **Why this file exists.** `GraphScene` configured no d3 forces at all -- no
+ * `d3Force`, no `d3AlphaDecay`, no collision. The layout was d3-force-3d's stock
+ * defaults (charge -30, link distance 30) and nodes were free to sit on top of
+ * one another, which is the whole reason the view read as a hairball. Nothing
+ * here replaces a previous choice; it configures what was never configured.
  *
- * Everything here is a pure function of the graph. It runs *inside* the
- * simulation d3-force-3d already provides -- a `LayoutForce` is exactly the
- * interface that library calls -- so no layout dependency is added and none is
- * imported: `collide` and `cluster` below are the two forces the stock set
- * lacks, written out rather than pulled in.
+ * Kept free of React and three on purpose: a force is a plain function over
+ * node objects, so every recipe below is testable without a canvas.
+ *
+ * Not to be confused with the `forces.ts` deleted in task 0058. That file held
+ * the *tuning constants* for flow mode and a −1400 charge; this one builds the
+ * forces themselves and deliberately keeps charge modest -- see `CHARGE`.
  */
 
+/** The distance every edge wants to be, in world units. */
+export const LINK_DISTANCE = 90
+
+/** Gap between two consecutive layers along the spine. */
+const SPINE_SPACING = 120
+
+/** How far a forked layer's members sit off the spine's axis. */
+const BRANCH_RADIUS = 70
+
+/** Radius of the sphere a selected node's details sit on. */
+const SATELLITE_RADIUS = 55
+
 /**
- * A d3-force-3d force: called once per tick with the current alpha, and
- * `initialize`d whenever the simulation's node set or dimensionality changes.
+ * `sphere`: every visible node on one shell, spread evenly over its surface.
+ *
+ * The project owner's proposal, 2026-08-07, and the arrangement in the
+ * reference image: a hollow ball of nodes with the edges crossing the interior.
+ *
+ * Radius scales with the square root of the node count, so the surface area per
+ * node -- and therefore the apparent density -- stays constant. A sphere of five
+ * and a sphere of fifty look equally readable, which is what lets the same shape
+ * serve a two-step process and a fifty-step one.
  */
-export type LayoutNode = {
-  x?: number
-  y?: number
-  z?: number
-  vx?: number
-  vy?: number
-  vz?: number
+export function sphereRadius(count: number): number {
+  return Math.max(
+    LINK_DISTANCE,
+    LINK_DISTANCE * Math.sqrt(count / (4 * Math.PI)),
+  )
 }
 
-export type LayoutForce = ((alpha: number) => void) & {
-  initialize?: (
-    nodes: LayoutNode[],
-    random?: () => number,
-    nDim?: number,
-  ) => void
+type LayoutNode = GraphNode & { x?: number; y?: number; z?: number }
+
+/**
+ * Scatter nodes evenly over a sphere, as a fresh starting arrangement.
+ *
+ * Needed when the layout recipe changes: `useSceneGraph` reuses node objects by
+ * id, so a new simulation would otherwise start from the previous recipe's
+ * final positions and -- with a fast alpha decay -- settle almost exactly where
+ * it began. Three recipes measured *identical* radial profiles before this
+ * existed.
+ *
+ * Positions are **written, not deleted**. Deleting `x`/`y`/`z` lets
+ * `three-forcegraph` read `undefined` while it rebuilds its link geometry, one
+ * frame before d3 re-seeds them, and the whole scene fills with
+ * `computeBoundingSphere(): Computed radius is NaN`.
+ *
+ * A Fibonacci sphere rather than random: it is deterministic, so a spec and a
+ * screenshot see the same starting point, and it is far more evenly spread than
+ * random sampling, so the simulation starts closer to a settled state.
+ */
+export function seedPositions(
+  nodes: { x?: number; y?: number; z?: number }[],
+): void {
+  const count = nodes.length
+  // The radius at which `count` nodes sit about one link apart on the surface:
+  // 4*pi*r^2 = count * LINK_DISTANCE^2. Seeding far outside that (the first
+  // attempt used LINK_DISTANCE * sqrt(count), ~3.5x too big) leaves the layout
+  // still contracting when the cooldown expires -- `hubfan` measured every node
+  // frozen on the seed sphere, having never converged at all.
+  const radius = LINK_DISTANCE * Math.sqrt(count / (4 * Math.PI))
+  const golden = Math.PI * (1 + Math.sqrt(5))
+  nodes.forEach((node, index) => {
+    const phi = Math.acos(1 - (2 * (index + 0.5)) / count)
+    const theta = golden * index
+    node.x = radius * Math.sin(phi) * Math.cos(theta)
+    node.y = radius * Math.sin(phi) * Math.sin(theta)
+    node.z = radius * Math.cos(phi)
+    const velocities = node as Record<string, number>
+    velocities.vx = 0
+    velocities.vy = 0
+    velocities.vz = 0
+  })
 }
 
 /**
- * The renderer's node-radius unit, and the expression it is used in.
+ * `count` points spread as evenly as possible over a sphere.
  *
- * `three-forcegraph` draws a node as a sphere of `cbrt(nodeVal) * nodeRelSize`
- * (its `forcegraph-kapsule` does exactly this). The expression lives here so
- * the collision radius below is derived from the size that is actually drawn
- * rather than from a second, drifting guess.
+ * A Fibonacci lattice: each point is one golden-angle turn around the axis from
+ * the last, while its height steps uniformly from pole to pole. The result has
+ * no clumps, no seams and no preferred direction, and -- the property that
+ * matters most here -- it is **ordered**: point `i` and point `i+1` are
+ * neighbours along a single spiral that wraps the whole sphere. That spiral is
+ * what lets a sequence be laid out on a sphere at all.
  *
- * **Both numbers went up with the link distance, and had to.** In 2D every
- * part of the picture is in world units, so spacing the graph out and leaving
- * the nodes at 4 is not "more room" -- the camera simply fits a bigger graph
- * and every node draws smaller. It got small enough to be awkward to click,
- * which is the honest test of the ratio. What matters is node size *relative
- * to* the spacing around it, and these keep that ratio slightly more generous
- * than the stock layout had it.
- *
- * 3D stays smaller than 2D because its node scale also carries degree
- * (task 0050): a hub's `nodeVal` is several times a leaf's before the radius
- * is taken, so the same unit produces a much bigger sphere.
+ * `EPSILON` corrects the packing at the poles. The naive `z = 1 - 2i/count`
+ * places its first and last points exactly *on* the poles, where the spiral's
+ * neighbours crowd together and the even spacing visibly breaks down. Nudging
+ * the endpoints inward fixes it, and the right nudge depends on `count` -- the
+ * table is the standard one from the "evenly distributing points on a sphere"
+ * derivation.
  */
-export const NODE_REL_SIZE_2D = 10
-export const NODE_REL_SIZE_3D = 6
-
-export function nodeRadius(value: number, relSize: number): number {
-  return Math.cbrt(Math.max(value, 0.01)) * relSize
+function polarEpsilon(count: number): number {
+  if (count >= 600_000) return 25
+  if (count >= 400_000) return 75
+  if (count >= 11_000) return 27
+  if (count >= 890) return 10
+  if (count >= 177) return 3.33
+  if (count >= 24) return 1.33
+  return 0.33
 }
 
-/**
- * **The link distance, and why it is this large.**
- *
- * The default is 30, against a default node radius of 4 -- so about 3.7 node
- * diameters of clear space between two centres, which is why an unconfigured
- * force-graph reads as a knot of touching dots. That ratio is the wrong thing
- * to hold constant here, because our nodes are not dots: every one of them
- * carries a label.
- *
- * So the distance is sized against the *label*, which is the widest thing a
- * node draws. In 2D a label is a world-space sprite 6 units tall, and
- * `shortLabel` caps text at 34 characters -- about 12 times the sprite height
- * at our font, so roughly 72 world units wide for the longest labels and
- * around half that for a typical one. `LINK_DISTANCE_2D` is that typical
- * width: neighbours end up about one label apart, which is the point at which
- * the text stops colliding without the graph becoming so sparse that an edge
- * is hard to follow across it.
- *
- * 3D is shorter on purpose. Labels there are drawn at a constant *pixel* size
- * and decluttered (task 0053), so they no longer set the spacing; what does is
- * the node spheres, which are degree-scaled and therefore bigger, and the
- * third dimension, which already separates things the projection would
- * otherwise stack. Using the 2D number in 3D just pushes the camera further
- * out and shrinks everything.
- */
-export const LINK_DISTANCE_2D = 46
-export const LINK_DISTANCE_3D = 34
-
-/**
- * **The charge, and why it is this strong.**
- *
- * Stock is -30 in 2D and -60 in 3D. That is far too weak once the link
- * distance above is in play: link and charge are antagonists, and a spring
- * pulling towards 46 units against a repulsion tuned for 30 collapses the
- * graph back onto itself -- link distance alone does nothing.
- *
- * The rule of thumb these follow is that charge should be roughly the square
- * of the link distance in magnitude, which is the scale at which a node's
- * repulsion is still meaningful at one link's remove and negligible at three.
- * Signs are negative because this is repulsion.
- *
- * `CHARGE_DISTANCE_MAX` caps how far a node's repulsion reaches, at about four
- * link lengths. Two reasons, and the second is the one that matters: it keeps
- * the graph from inflating without bound as node count grows (the sum of n
- * repulsions grows with n, the link forces holding it together do not), and it
- * lets the Barnes-Hut approximation prune, which is what keeps the 1200-node
- * case settling inside its cooldown.
- */
-export const CHARGE_STRENGTH_2D = -1400
-export const CHARGE_STRENGTH_3D = -900
-export const CHARGE_DISTANCE_MAX_2D = LINK_DISTANCE_2D * 4
-export const CHARGE_DISTANCE_MAX_3D = LINK_DISTANCE_3D * 4
-
-/**
- * **Charge in flow mode is much weaker, and that is the whole trick.**
- *
- * In flow mode one axis is *fixed* by the layering, so charge can only act on
- * the other one. At the strength above it therefore does not spread the graph,
- * it inflates it sideways: the free axis grows without limit while the layered
- * axis stays exactly as wide as the layers make it, and a left-to-right
- * process comes out as a tall narrow column. That was the first attempt at
- * this and it is why it did not read as a flow.
- *
- * Weak charge here is not a compromise. Separation within a layer is what
- * `collideForce` is for, and it does that job exactly, at the radius the nodes
- * actually draw; charge's remaining job is only to keep unlinked nodes from
- * sitting on the same line, which needs very little.
- *
- * 3D is the exception and is much stronger than 2D, which looks backwards
- * until you count axes: in 3D the *two* remaining axes share whatever charge
- * produces, so the same strength gives each of them a cross-section about half
- * as wide. At the 2D value the ribbon came out 90 units across against 600
- * long, and the nodes projected close enough together that only 9 of 22 labels
- * survived. This is measurably better (11 of 22) and still the weakest part of
- * the view -- see `FLOW_FIT_DIRECTION` in `camera.ts`.
- */
-export const CHARGE_STRENGTH_FLOW_2D = -180
-export const CHARGE_STRENGTH_FLOW_3D = -520
-
-/**
- * How far apart the flow layout puts two consecutive layers.
- *
- * **This must be set, not defaulted.** `three-forcegraph` computes it as
- * `nodeCount / maxDepth * 2` when it is left null -- a heuristic with no
- * knowledge of the link distance or the node size, which happens to be about
- * right against d3-force's stock defaults and is wildly wrong against anything
- * else. On the 25-node gold graph it works out at roughly 11 world units per
- * layer, against a link distance of 46 and nodes 20 units across: the layers
- * land on top of each other.
- *
- * Sized instead from the link distance, so it is harmonised with the rest of
- * the layout for the same reason everything else here is. Wider than one link
- * because a layer boundary has to clear a node *and* its label, and because
- * the layered axis should visibly dominate the free one -- reading as a
- * sequence is the entire point of the mode.
- */
-export const DAG_LEVEL_DISTANCE_2D = LINK_DISTANCE_2D * 2.6
-export const DAG_LEVEL_DISTANCE_3D = LINK_DISTANCE_3D * 2.6
-
-/**
- * Clear space kept around a node's drawn sphere, in world units.
- *
- * Not zero: two spheres exactly touching still read as one blob, and the
- * selection ring and the label anchor both sit just outside the surface. This
- * is deliberately a constant rather than a fraction of the radius -- the gap
- * that reads as "separate" is an absolute distance on screen, not something
- * that should grow with the node it surrounds.
- */
-export const COLLIDE_PADDING = 6
-
-/**
- * Stop two nodes from occupying the same space.
- *
- * The single most visible fix in task 0054: d3-force's stock set has no
- * collision force at all, so overlap was not a tuning failure but an absence.
- *
- * Written here rather than imported so no dependency is added. The algorithm
- * is the standard one -- predict each node's next position, find pairs closer
- * than the sum of their radii, and push them apart along the line between
- * them, sharing the correction by squared radius so a hub is not shoved around
- * by the leaves hanging off it. The broad phase is a uniform grid sized to the
- * largest radius, which makes the pass linear in node count; an all-pairs scan
- * would be fine for the 25-node case and hopeless for the 1200-node one.
- *
- * `radiusOf` is called every tick rather than cached at `initialize`, because
- * it is the only way the force can follow a graph whose node sizes depend on
- * live state -- but see `GraphScene`'s `layoutVal`: what it is deliberately
- * *not* allowed to follow is the selection, because reflowing the graph when
- * you click something is worse than a moment of overlap.
- */
-export function collideForce(
-  radiusOf: (node: LayoutNode) => number,
-  options: { strength?: number; iterations?: number } = {},
-): LayoutForce {
-  const { strength = 0.9, iterations = 2 } = options
-  let nodes: LayoutNode[] = []
-  let dims = 3
-  const radii: number[] = []
-
-  const jiggle = () => (Math.random() - 0.5) * 1e-6
-
-  const force = ((_alpha: number) => {
-    const count = nodes.length
-    if (count < 2) return
-
-    let cell = 1
-    for (let i = 0; i < count; i += 1) {
-      radii[i] = radiusOf(nodes[i])
-      if (radii[i] * 2 > cell) cell = radii[i] * 2
-    }
-    radii.length = count
-    const spatial = dims > 2
-
-    for (let pass = 0; pass < iterations; pass += 1) {
-      const buckets = new Map<string, number[]>()
-      for (let i = 0; i < count; i += 1) {
-        const node = nodes[i]
-        const key = `${Math.floor(((node.x ?? 0) + (node.vx ?? 0)) / cell)},${Math.floor(((node.y ?? 0) + (node.vy ?? 0)) / cell)},${spatial ? Math.floor(((node.z ?? 0) + (node.vz ?? 0)) / cell) : 0}`
-        const bucket = buckets.get(key)
-        if (bucket) bucket.push(i)
-        else buckets.set(key, [i])
-      }
-
-      for (let i = 0; i < count; i += 1) {
-        const a = nodes[i]
-        const cx = Math.floor(((a.x ?? 0) + (a.vx ?? 0)) / cell)
-        const cy = Math.floor(((a.y ?? 0) + (a.vy ?? 0)) / cell)
-        const cz = spatial ? Math.floor(((a.z ?? 0) + (a.vz ?? 0)) / cell) : 0
-        for (let ox = -1; ox <= 1; ox += 1) {
-          for (let oy = -1; oy <= 1; oy += 1) {
-            for (let oz = spatial ? -1 : 0; oz <= (spatial ? 1 : 0); oz += 1) {
-              const bucket = buckets.get(`${cx + ox},${cy + oy},${cz + oz}`)
-              if (!bucket) continue
-              for (const j of bucket) {
-                // Each pair once: the grid visits both members of it.
-                if (j <= i) continue
-                separate(i, j)
-              }
-            }
-          }
-        }
-      }
-    }
-
-    function separate(i: number, j: number) {
-      const a = nodes[i]
-      const b = nodes[j]
-      let dx = (b.x ?? 0) + (b.vx ?? 0) - ((a.x ?? 0) + (a.vx ?? 0))
-      let dy = (b.y ?? 0) + (b.vy ?? 0) - ((a.y ?? 0) + (a.vy ?? 0))
-      let dz = spatial
-        ? (b.z ?? 0) + (b.vz ?? 0) - ((a.z ?? 0) + (a.vz ?? 0))
-        : 0
-      const wanted = radii[i] + radii[j]
-      let squared = dx * dx + dy * dy + dz * dz
-      if (squared >= wanted * wanted) return
-      if (squared === 0) {
-        // Exactly coincident: any direction will do, but it must not be the
-        // same one every time or the pair stays welded together.
-        dx = jiggle()
-        dy = jiggle()
-        dz = spatial ? jiggle() : 0
-        squared = dx * dx + dy * dy + dz * dz
-      }
-      const distance = Math.sqrt(squared)
-      const push = ((wanted - distance) / distance) * strength
-      // Share by squared radius, so the bigger node gives less ground.
-      const ai = radii[i] * radii[i]
-      const bj = radii[j] * radii[j]
-      const share = bj / (ai + bj)
-      a.vx = (a.vx ?? 0) - dx * push * share
-      a.vy = (a.vy ?? 0) - dy * push * share
-      b.vx = (b.vx ?? 0) + dx * push * (1 - share)
-      b.vy = (b.vy ?? 0) + dy * push * (1 - share)
-      if (!spatial) return
-      a.vz = (a.vz ?? 0) - dz * push * share
-      b.vz = (b.vz ?? 0) + dz * push * (1 - share)
-    }
-  }) as LayoutForce
-
-  force.initialize = (nextNodes, _random, nDim) => {
-    nodes = nextNodes
-    dims = nDim ?? 3
+export function fibonacciLattice(
+  count: number,
+  radius: number,
+): { x: number; y: number; z: number }[] {
+  if (count === 1) return [{ x: 0, y: 0, z: 0 }]
+  const epsilon = polarEpsilon(count)
+  // The golden angle. Turning by this much each step is what makes consecutive
+  // points miss each other by the largest possible margin, for any count.
+  const goldenAngle = Math.PI * (1 + Math.sqrt(5))
+  const points: { x: number; y: number; z: number }[] = []
+  for (let index = 0; index < count; index += 1) {
+    const height = 1 - (2 * (index + epsilon)) / (count - 1 + 2 * epsilon)
+    const ring = Math.sqrt(Math.max(0, 1 - height * height))
+    const theta = goldenAngle * index
+    points.push({
+      x: radius * ring * Math.cos(theta),
+      y: radius * height,
+      z: radius * ring * Math.sin(theta),
+    })
   }
-
-  return force
-}
-
-export type Anchor = { x: number; y: number; z: number }
-
-/**
- * Pull each node towards its process's anchor point.
- *
- * This is what makes many processes read as islands rather than one hairball
- * (task 0054, and the structure CLAUDE.md says the graph exists to expose):
- * each `Process` gets a reserved patch of space, its members are drawn to it,
- * and a `Role`/`System`/`DataObject` shared by two processes gets no anchor at
- * all -- so it is left to be pulled *between* the islands by its own links,
- * which is precisely the cross-process reach worth seeing.
- *
- * The pull is scaled by alpha, so it shapes the layout while it is hot and
- * fades out as it cools -- it biases where an island forms, it does not
- * override the local structure inside one.
- *
- * `frozenAxis` exists for flow mode: there the layer axis is owned by the DAG
- * layout and a cluster force must not fight it.
- */
-export function clusterForce(
-  anchors: Map<string, Anchor>,
-  idOf: (node: LayoutNode) => string,
-  options: { strength?: number; frozenAxis?: "x" | "y" | "z" } = {},
-): LayoutForce {
-  const { strength = 0.12, frozenAxis } = options
-  let nodes: LayoutNode[] = []
-  let dims = 3
-
-  const force = ((alpha: number) => {
-    const pull = strength * alpha
-    for (const node of nodes) {
-      const anchor = anchors.get(idOf(node))
-      if (!anchor) continue
-      if (frozenAxis !== "x") {
-        node.vx = (node.vx ?? 0) + (anchor.x - (node.x ?? 0)) * pull
-      }
-      if (frozenAxis !== "y") {
-        node.vy = (node.vy ?? 0) + (anchor.y - (node.y ?? 0)) * pull
-      }
-      if (dims > 2 && frozenAxis !== "z") {
-        node.vz = (node.vz ?? 0) + (anchor.z - (node.z ?? 0)) * pull
-      }
-    }
-  }) as LayoutForce
-
-  force.initialize = (nextNodes, _random, nDim) => {
-    nodes = nextNodes
-    dims = nDim ?? 3
-  }
-
-  return force
+  return points
 }
 
 /**
- * Where each node's process island sits, keyed by node id.
+ * How far along the process each node sits, as a `triggers` depth.
  *
- * Membership comes from `part_of`, the edge CLAUDE.md defines for exactly this
- * ("`part_of` scopes a `ProcessStep`/`Decision`/`Exception` to a `Process`").
- * A node that is `part_of` more than one process gets **no** anchor: it
- * genuinely belongs to both, and pretending otherwise by picking the first
- * would hide the thing worth seeing.
+ * **This is the information the view was missing.** Every step was drawn at once
+ * with nothing saying which came first, so a process -- a fundamentally
+ * *sequential* thing -- read as an undifferentiated cloud. The order was already
+ * in the data and simply never used.
  *
- * Empty below two processes, so the single-process case -- the Phase 0 gold
- * graph -- is untouched by this force rather than being gently squashed
- * towards a lone anchor that is only the centre by another name.
+ * Nodes with no depth of their own -- `Role`, `System`, `DataObject`, `Policy`,
+ * which are deliberately never `part_of` a process -- take the mean of their
+ * neighbours', so a role lands beside the steps it owns. `Process` sits at -1,
+ * before everything, on the rare views that still show it.
  */
-export function processAnchors(
+export function triggerDepths(
   nodes: GraphNode[],
   edges: GraphEdge[],
-  options: { is3d: boolean; linkDistance: number },
-): Map<string, Anchor> {
-  const anchors = new Map<string, Anchor>()
-  const processIds = nodes
-    .filter((node) => node.type === "Process")
-    .map((node) => node.id)
-    .sort()
-  if (processIds.length < 2) return anchors
-
-  const known = new Set(processIds)
-  const memberships = new Map<string, Set<string>>()
-  for (const edge of edges) {
-    if (edge.type !== "part_of" || !known.has(edge.target)) continue
-    const found = memberships.get(edge.source)
-    if (found) found.add(edge.target)
-    else memberships.set(edge.source, new Set([edge.target]))
-  }
-
-  const sizes = new Map<string, number>(processIds.map((id) => [id, 1]))
-  for (const [, targets] of memberships) {
-    if (targets.size !== 1) continue
-    const [only] = targets
-    sizes.set(only, (sizes.get(only) ?? 0) + 1)
-  }
-
-  // How wide one island wants to be: a force layout of n nodes at a given link
-  // distance settles into roughly a disc of that radius, so the ring the
-  // islands sit on has to be big enough to seat all of them side by side.
-  const widest = Math.max(
-    ...processIds.map((id) => Math.sqrt(sizes.get(id) ?? 1)),
+): Map<string, number> {
+  const present = new Set(nodes.map((node) => node.id))
+  const triggers = edges.filter(
+    (edge) =>
+      edge.type === "triggers" &&
+      present.has(edge.source) &&
+      present.has(edge.target),
   )
-  const island = options.linkDistance * widest * 2.2
-  const radius = (island * processIds.length) / (2 * Math.PI)
 
-  const points = processIds.map((id, index) => {
-    const turn = (2 * Math.PI * index) / processIds.length
-    // 3D lifts alternate processes out of the plane so the ring is a ring in
-    // space rather than a disc seen edge-on from a three-quarter camera.
-    const lift = options.is3d
-      ? radius * 0.5 * Math.sin((index * Math.PI * 2) / 3)
-      : 0
-    return [
-      id,
-      {
-        x: Math.cos(turn) * radius,
-        y: Math.sin(turn) * radius,
-        z: lift,
-      },
-    ] as const
-  })
-  const byProcess = new Map<string, Anchor>(points)
+  const incoming = new Map<string, number>()
+  const outgoing = new Map<string, string[]>()
+  for (const node of nodes) {
+    incoming.set(node.id, 0)
+    outgoing.set(node.id, [])
+  }
+  for (const edge of triggers) {
+    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1)
+    outgoing.get(edge.source)?.push(edge.target)
+  }
 
-  for (const id of processIds) {
-    const anchor = byProcess.get(id)
-    if (anchor) anchors.set(id, anchor)
+  // Kahn's algorithm. Real process graphs contain cycles ("go back and redo the
+  // inspection"), and a cycle simply leaves those nodes undepthed here -- they
+  // fall through to the neighbour-average pass below rather than deadlocking,
+  // which is the behaviour a knowledge graph needs.
+  const depth = new Map<string, number>()
+  const queue = triggers.length
+    ? nodes
+        .filter(
+          (node) =>
+            incoming.get(node.id) === 0 &&
+            (outgoing.get(node.id)?.length ?? 0) > 0,
+        )
+        .map((node) => node.id)
+    : []
+  for (const id of queue) depth.set(id, 0)
+  while (queue.length) {
+    const id = queue.shift() as string
+    for (const next of outgoing.get(id) ?? []) {
+      const remaining = (incoming.get(next) ?? 0) - 1
+      incoming.set(next, remaining)
+      depth.set(next, Math.max(depth.get(next) ?? 0, (depth.get(id) ?? 0) + 1))
+      if (remaining === 0) queue.push(next)
+    }
   }
-  for (const [nodeId, targets] of memberships) {
-    if (targets.size !== 1 || known.has(nodeId)) continue
-    const [only] = targets
-    const anchor = byProcess.get(only)
-    if (anchor) anchors.set(nodeId, anchor)
+
+  const adjacency = new Map<string, string[]>()
+  for (const edge of edges) {
+    if (!present.has(edge.source) || !present.has(edge.target)) continue
+    if (!adjacency.has(edge.source)) adjacency.set(edge.source, [])
+    if (!adjacency.has(edge.target)) adjacency.set(edge.target, [])
+    adjacency.get(edge.source)?.push(edge.target)
+    adjacency.get(edge.target)?.push(edge.source)
   }
-  return anchors
+
+  const maxDepth = Math.max(0, ...depth.values())
+  const result = new Map<string, number>()
+  for (const node of nodes) {
+    if (node.type === "Process") {
+      result.set(node.id, -1)
+      continue
+    }
+    const own = depth.get(node.id)
+    if (own !== undefined) {
+      result.set(node.id, own)
+      continue
+    }
+    const neighbours = (adjacency.get(node.id) ?? [])
+      .map((id) => depth.get(id))
+      .filter((value): value is number => value !== undefined)
+    result.set(
+      node.id,
+      neighbours.length
+        ? neighbours.reduce((sum, n) => sum + n, 0) / neighbours.length
+        : maxDepth + 1,
+    )
+  }
+  return result
 }
 
 /**
- * **The rule for which node types get a layer in flow mode** (task 0054).
- *
- * A layer answers "how far along the process is this?". Only the types that
- * are `part_of` a `Process` can answer it: a `ProcessStep`, a `Decision`, an
- * `Exception`. Everything else is deliberately excluded and left to the force
- * layout, which puts it beside whatever it attaches to:
- *
- * - `Role`, `System`, `DataObject`, `Policy` are shared *across* processes
- *   (CLAUDE.md is explicit that they are never `part_of` anything). A role
- *   that appears at step 2 of one process and step 9 of another has no single
- *   position in a flow, and forcing one would assert something untrue.
- * - `Evidence` is provenance, not an activity. It hangs off whatever it
- *   grounds.
- * - `Process` is the container the flow happens *inside*, not a station along
- *   it. Every step points at it, so a DAG would file it as the last layer --
- *   drawing the process itself as the final step of itself.
- *
- * Excluded nodes still *relay* depth: `three-forcegraph`'s DAG walk passes
- * through a filtered-out node without adding a level, so two steps joined via
- * a shared `DataObject` still land on consecutive layers.
+ * A total order over the nodes, for anything that needs a list rather than a
+ * layout -- the sidebar, chiefly, which must agree with the scene.
  */
-export const FLOW_TYPES = new Set(["ProcessStep", "Decision", "Exception"])
+export function sequenceRanks(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+): Map<string, number> {
+  const depths = triggerDepths(nodes, edges)
+  const ordered = [...nodes].sort(
+    (a, b) =>
+      (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) ||
+      a.type.localeCompare(b.type) ||
+      a.label.localeCompare(b.label),
+  )
+  return new Map(ordered.map((node, index) => [node.id, index]))
+}
 
-export function isFlowNode(node: { type: string }): boolean {
-  return FLOW_TYPES.has(node.type)
+/** A node's place on the linear spine: which layer, and where within it. */
+export type SpinePlace = {
+  /** Topological depth along `triggers`. The position *along* the line. */
+  depth: number
+  /** Which of this layer's members it is, and how many there are. */
+  index: number
+  size: number
+}
+
+/**
+ * Group the spine into layers by `triggers` depth.
+ *
+ * The difference from `sequenceRanks`, which flattens everything to one total
+ * order: a total order has to put the three branches after "Record inspection
+ * decision" one after another, which says they happen in sequence. They do not
+ * -- they are three alternative futures. Keeping the depth lets the layout place
+ * the branch *across* the line instead of along it, so a fork looks like a fork.
+ *
+ * Nodes with no depth of their own take the rounded mean of their neighbours',
+ * the same rule `sequenceRanks` uses, so an exception hanging off a step shares
+ * that step's layer rather than inventing one past the end.
+ */
+export function spineLayers(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+): Map<string, SpinePlace> {
+  const depths = triggerDepths(nodes, edges)
+  const ranks = sequenceRanks(nodes, edges)
+  const layers = new Map<number, string[]>()
+  for (const node of [...nodes].sort(
+    (a, b) => (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0),
+  )) {
+    // Round, so a shared node that borrowed a fractional mean depth joins a real
+    // layer instead of forming one of its own between two steps.
+    const depth = Math.round(depths.get(node.id) ?? 0)
+    if (!layers.has(depth)) layers.set(depth, [])
+    layers.get(depth)?.push(node.id)
+  }
+
+  const places = new Map<string, SpinePlace>()
+  for (const [depth, members] of layers) {
+    members.forEach((id, index) => {
+      places.set(id, { depth, index, size: members.length })
+    })
+  }
+  return places
+}
+
+/**
+ * Where every visible node goes, as forces the simulation carries them to.
+ *
+ * **Placed, not simulated.** The rejected force recipes negotiated positions out
+ * of competing fields, which is why the result looked arbitrary however evenly
+ * it measured -- the eye reads "random" when nothing about where a node landed
+ * means anything. Here each node is assigned an exact point, and the forces only
+ * carry it there, so position carries information by construction.
+ *
+ * `forceX/Y/Z` at strength 1 rather than pinning via `fx`/`fy`/`fz`: the
+ * pin-reconciliation effect in `GraphScene` clears `fx` for every node not in
+ * `pinnedIds` and would undo a pin set here on its next run.
+ *
+ * **The shape: a line that blooms.** (Task 0059, the project owner's call, after
+ * a full sphere proved to have poor information density at this size.)
+ *
+ * - The **spine runs along one axis**, one layer per `triggers` depth. A line is
+ *   read as a sequence instantly; a spiral on a sphere has to be decoded first,
+ *   and at ten nodes there were never enough points for the shell to read as a
+ *   surface at all.
+ * - Where the process **branches**, the nodes sharing a depth fan out on a small
+ *   circle *across* the line rather than queuing along it. The gold graph forks
+ *   three ways after "Record inspection decision"; placing those one after
+ *   another would say they happen in sequence, which is false.
+ * - **Only the level below is spherical**: selecting a step arranges its details
+ *   on a Fibonacci sphere centred on it. That is where a sphere earns its place
+ *   -- an unordered set of attachments, where every direction is equivalent and
+ *   the third dimension buys real room.
+ */
+export function layoutForces(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  options: { spineIds: Set<string>; anchors: Map<string, string> },
+): Record<string, unknown> {
+  const spine = nodes.filter((node) => options.spineIds.has(node.id))
+  const satellites = nodes.filter((node) => !options.spineIds.has(node.id))
+  const places = spineLayers(spine, edges)
+  const position = new Map<string, { x: number; y: number; z: number }>()
+
+  const depths = [...new Set([...places.values()].map((p) => p.depth))].sort(
+    (a, b) => a - b,
+  )
+  const first = depths[0] ?? 0
+  const span = (depths[depths.length - 1] ?? 0) - first
+
+  // **Angles are inherited, not assigned by index** (task 0059, the owner's
+  // report that "the last leaf nodes cross").
+  //
+  // Spacing a layer's members evenly by their position in the node list ignores
+  // which branch each one continues. The two exceptions ended up swapped --
+  // "Manual reship" placed above while its parent "Create replacement order" sat
+  // below -- so their edges crossed on the way out. Taking each node's angle
+  // from its `triggers` predecessors keeps a branch on the side it started, and
+  // sorting the layer by that angle before spacing preserves the relative order,
+  // which is what actually removes the crossings.
+  const predecessors = new Map<string, string[]>()
+  for (const edge of edges) {
+    if (edge.type !== "triggers") continue
+    if (!predecessors.has(edge.target)) predecessors.set(edge.target, [])
+    predecessors.get(edge.target)?.push(edge.source)
+  }
+
+  const angleOf = new Map<string, number>()
+  const byDepth = new Map<number, string[]>()
+  for (const [id, place] of places) {
+    if (!byDepth.has(place.depth)) byDepth.set(place.depth, [])
+    byDepth.get(place.depth)?.push(id)
+  }
+
+  for (const depth of depths) {
+    const members = (byDepth.get(depth) ?? []).slice()
+    if (members.length === 1) {
+      angleOf.set(members[0], 0)
+      continue
+    }
+    const preferred = new Map<string, number>()
+    members.forEach((id, index) => {
+      const parents = (predecessors.get(id) ?? [])
+        .map((parent) => angleOf.get(parent))
+        .filter((value): value is number => value !== undefined)
+      if (parents.length) {
+        // Circular mean: averaging 350 and 10 must give 0, not 180.
+        const x = parents.reduce((sum, a) => sum + Math.cos(a), 0)
+        const y = parents.reduce((sum, a) => sum + Math.sin(a), 0)
+        preferred.set(id, Math.atan2(y, x))
+      } else {
+        preferred.set(id, (2 * Math.PI * index) / members.length)
+      }
+    })
+    members.sort((a, b) => (preferred.get(a) ?? 0) - (preferred.get(b) ?? 0))
+    // Evenly spaced from the first member's preference, in the sorted order:
+    // even spacing keeps the layer readable, the order keeps edges untangled.
+    const start = preferred.get(members[0]) ?? 0
+    members.forEach((id, index) => {
+      angleOf.set(id, start + (2 * Math.PI * index) / members.length)
+    })
+  }
+
+  for (const node of spine) {
+    const place = places.get(node.id)
+    if (!place) continue
+    // Centred on the origin so the camera fit has nothing to correct for.
+    const along = (place.depth - first - span / 2) * SPINE_SPACING
+    if (place.size === 1) {
+      position.set(node.id, { x: along, y: 0, z: 0 })
+      continue
+    }
+    const angle = angleOf.get(node.id) ?? 0
+    const spread = BRANCH_RADIUS * Math.min(2, Math.sqrt(place.size / 2))
+    position.set(node.id, {
+      x: along,
+      y: spread * Math.cos(angle),
+      z: spread * Math.sin(angle),
+    })
+  }
+
+  if (satellites.length) {
+    const groups = new Map<string, GraphNode[]>()
+    for (const node of satellites) {
+      // The anchor is decided by `spineGraph`, which knows which step was
+      // actually clicked. Deriving it here from "the first edge to a placed
+      // node" put a shared Role on top of an unrelated step, because `Warehouse`
+      // belongs to two steps and `Support` to three.
+      const ownerId = options.anchors.get(node.id)
+      if (!ownerId || !position.has(ownerId)) continue
+      if (!groups.has(ownerId)) groups.set(ownerId, [])
+      groups.get(ownerId)?.push(node)
+    }
+    for (const [ownerId, group] of groups) {
+      const centre = position.get(ownerId)
+      if (!centre) continue
+      // Radius grows with the count so a step with twenty details is as legible
+      // as one with two -- the same constant-density rule the spine uses.
+      const radius = Math.max(
+        SATELLITE_RADIUS,
+        SATELLITE_RADIUS * Math.sqrt(group.length / 3),
+      )
+      const local = fibonacciLattice(group.length, radius)
+      group.forEach((node, index) => {
+        position.set(node.id, {
+          x: centre.x + local[index].x,
+          y: centre.y + local[index].y,
+          z: centre.z + local[index].z,
+        })
+      })
+    }
+  }
+
+  const target = (node: GraphNode, axis: "x" | "y" | "z") =>
+    position.get(node.id)?.[axis] ?? 0
+
+  return {
+    // Every force that would negotiate a position is off. The placement above
+    // already spaces everything; anything else only pushes nodes off it.
+    charge: null,
+    collide: null,
+    radial: null,
+    link: forceLink()
+      .id((node: LayoutNode) => node.id)
+      .distance(LINK_DISTANCE)
+      .strength(0),
+    x: forceX((node: GraphNode) => target(node, "x")).strength(1),
+    y: forceY((node: GraphNode) => target(node, "y")).strength(1),
+    z: forceZ((node: GraphNode) => target(node, "z")).strength(1),
+  }
 }

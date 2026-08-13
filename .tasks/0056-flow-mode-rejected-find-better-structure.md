@@ -1,9 +1,9 @@
 ---
-status: todo
+status: done
 priority: high
 owner:
 created: 2026-08-06
-updated: 2026-08-06
+updated: 2026-08-07
 ---
 
 # Flow mode is rejected — find a better way to structure the graph visually
@@ -102,3 +102,25 @@ The lesson worth carrying: flow was specified from a plausible-sounding argument
 about a layout algorithm, and nobody looked at a picture of the result until it
 was built. Prototype and screenshot *first* next time — for anything whose whole
 value is visual, that ordering is cheap and would have saved this.
+
+## Resolution, 2026-08-07 (task 0058)
+
+**First decision answered: removed now, in full.** `git revert 4544a94` --
+toolbar control, persisted `layout` key, cycles badge, dag wiring, `layerX`
+cache, `fitDirection`'s flow pose and every flow spec. No half-state left
+behind. The task files stay; the reasoning in them is worth more than the code
+was.
+
+The revert went wider than flow on the owner's explicit choice: `forces.ts` and
+the whole layout tuning went with it, since they shipped in the same commit and
+task 0057 suspected them. The layout is d3-force's stock configuration again.
+
+**The replacement question stays open and moves to the owner**, who has said he
+has context to give on how the graph view should be structured. The four
+directions above (swimlanes by `Role`, a real layered layout, clustering,
+focus+context) are untouched input to that conversation, not decisions -- and
+none of them were prototyped, so the acceptance criterion asking for two
+screenshotted prototypes is unmet and deliberately left for whatever replaces
+this.
+
+The lesson in the Notes is the one to carry forward: screenshot first.

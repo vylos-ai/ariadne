@@ -1,7 +1,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import R3fForceGraph, { type GraphMethods } from "r3f-forcegraph"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type Fog, type Object3D, type Sprite, Vector2, Vector3 } from "three"
+import { type Fog, type Object3D, Vector2, Vector3 } from "three"
 
 import type { GraphEdge, GraphNode } from "@/client"
 import {
@@ -9,46 +9,19 @@ import {
   type Bbox,
   depthOf,
   dragDelta,
-  type FitPoint,
   FOV,
   fitCamera,
   fitDirection,
   type GraphMode,
   introPose,
-  labelHeightPx,
   makeRig,
   orbitCamera,
   panCamera,
-  screenLabelScale,
   zoomBy,
 } from "./camera"
 import type { GraphPalette } from "./colors"
-import {
-  CHARGE_DISTANCE_MAX_2D,
-  CHARGE_DISTANCE_MAX_3D,
-  CHARGE_STRENGTH_2D,
-  CHARGE_STRENGTH_3D,
-  CHARGE_STRENGTH_FLOW_2D,
-  CHARGE_STRENGTH_FLOW_3D,
-  COLLIDE_PADDING,
-  clusterForce,
-  collideForce,
-  DAG_LEVEL_DISTANCE_2D,
-  DAG_LEVEL_DISTANCE_3D,
-  isFlowNode,
-  LINK_DISTANCE_2D,
-  LINK_DISTANCE_3D,
-  NODE_REL_SIZE_2D,
-  NODE_REL_SIZE_3D,
-  nodeRadius,
-  processAnchors,
-} from "./forces"
-import {
-  LABEL_INK_INSET,
-  labelAspect,
-  makeLabelSprite,
-  shortLabel,
-} from "./labels"
+import { layoutForces } from "./forces"
+import { makeLabelSprite, shortLabel } from "./labels"
 import { edgeKey, type Neighborhood } from "./model"
 
 /**
@@ -72,71 +45,6 @@ const LABEL_LIMIT = 250
 const DRAG_SLOP = 3
 /** Duration of the 3D opening camera move. Skipped under reduced motion. */
 const INTRO_MS = 1400
-
-/**
- * **Decision (task 0053): a 3D label's size means nothing, deliberately.**
- *
- * Every label is drawn at exactly `LABEL_PX` pixels tall, whatever its node's
- * degree, type, selection state or distance from the camera. Before this the
- * size was whatever perspective made it, which read as emphasis and encoded
- * only proximity -- a viewer's eye went to the nearest node rather than the
- * one that mattered.
- *
- * The alternative considered was to let size carry *something* real, degree
- * being the obvious candidate. It was rejected because 3D node scale already
- * encodes degree (task 0050, see `nodeVal`). Two visual channels for one
- * quantity is redundant at best; two channels for two different quantities, in
- * the same picture, at the same time, is unreadable. Size means one thing in
- * this view and it is the node, not the text.
- *
- * What emphasis 3D labels do carry is carried elsewhere: colour (a dimmed
- * label is outside the current selection) and *presence* -- which label wins a
- * collision is decided by `labelRank` below.
- */
-const LABEL_PX = 20
-/** Clearance kept between two drawn labels, in pixels. */
-const LABEL_GAP = 3
-
-/**
- * The height of a 2D label, in world units (task 0054).
- *
- * 2D labels are world-space sprites, so this is not a pixel size -- what it
- * draws at depends on the fit, which depends on how far apart the layout put
- * the nodes. It was 6 against a layout that packed nodes 14 units apart, which
- * fitted to around 40 pixels of text per node: several labels' worth of ink in
- * the space of one, which is a good part of what "the 2D view reads as messy"
- * was.
- *
- * The number follows the same harmonisation the link distance does. A label at
- * height `h` is roughly `5h` wide at typical text, and the tuned layout settles
- * neighbours about 66 world units apart, so `5h < 66` is the condition for two
- * neighbouring labels not to touch. 12 sits just inside it -- deliberately as
- * large as that allows rather than as small as possible, because 2D has no
- * declutter pass and every label is always drawn.
- */
-const LABEL_WORLD_HEIGHT = 12
-
-/**
- * Which layout arranges the graph (task 0054).
- *
- * `force` is d3-force, tuned in `forces.ts`. `flow` layers the process along
- * one axis with `force-graph`'s own `dagMode`, which is the honest answer to
- * "harmonise the edge angles" -- angles are not a parameter of a force layout,
- * they are an outcome of one. It is a *choice alongside* force, never a
- * replacement: a flow reading is right for a single directional process and
- * wrong for a landscape of shared roles and systems.
- */
-export type GraphLayout = "force" | "flow"
-
-/**
- * Which nodes the DAG layering applies to. Module-level because
- * `three-forcegraph` compares this prop by identity and re-runs the whole
- * layout when it changes.
- */
-const dagNodeFilter = (node: SceneNode) => isFlowNode(node)
-
-/** `dagMode` for a left-to-right flow. See `forces.ts` for the layering rule. */
-const FLOW_DAG_MODE = "lr" as const
 
 export type SceneNode = GraphNode & {
   x?: number
@@ -170,61 +78,16 @@ declare global {
     __ariadneGraph?: {
       firstNode(): { id: string; screenX: number; screenY: number } | null
       nodePosition(id: string): { x: number; y: number; z: number } | null
-      positions(): {
-        id: string
-        type: string
-        x: number
-        y: number
-        z: number
-        radius: number
-      }[]
       cameraDepth(id: string): number | null
       depthSpread(): number
       coverage(): { fill: number; inside: number }
-      labels(): {
-        id: string
-        visible: boolean
-        x: number
-        y: number
-        widthPx: number
-        heightPx: number
-      }[]
+      layout(): {
+        edgeLengths: number[]
+        edgeLengthCv: number
+        minSurfaceGap: number
+      }
     }
   }
-}
-
-/** A built label sprite, and what the declutter pass needs to place it. */
-type LabelEntry = { sprite: Sprite; aspect: number; offsetY: number }
-
-type Rect = { left: number; right: number; top: number; bottom: number }
-
-/**
- * The pixel box a label's *ink* occupies on screen, given its anchor.
- *
- * Not the sprite's box: the texture carries transparent padding around the
- * glyphs (see `LABEL_INK_INSET`), and counting that as solid would hide labels
- * that never visually touch. `LABEL_GAP` is then added back as deliberate
- * clearance, so the two numbers stay separable -- one is a fact about the
- * texture, the other is a choice about how close is too close.
- *
- * The anchor is the label's bottom centre, which is where a screen-space
- * sprite with `center = (0.5, 0)` sits.
- */
-function labelInkRect(x: number, y: number, height: number, aspect: number) {
-  const inset = height * LABEL_INK_INSET
-  const halfWidth = (height * aspect) / 2 - inset + LABEL_GAP
-  return {
-    left: x - halfWidth,
-    right: x + halfWidth,
-    top: y - height + inset - LABEL_GAP,
-    bottom: y - inset + LABEL_GAP,
-  }
-}
-
-function rectsOverlap(a: Rect, b: Rect): boolean {
-  return (
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-  )
 }
 
 function graphObjectOf(object: Object3D | null): ThreeGraphObject | null {
@@ -295,19 +158,25 @@ type SceneProps = {
   edges: GraphEdge[]
   palette: GraphPalette
   mode: GraphMode
-  layout: GraphLayout
   selectedId: string | null
   highlight: Neighborhood
   reducedMotion: boolean
   /** Pinned node ids. The single source of truth for layout constraints. */
   pinnedIds: string[]
+  /**
+   * Ids of the nodes forming the sphere's spine (task 0059).
+   *
+   * Computed by `GraphView` via `spineGraph`, not derived here: the scene is
+   * told what to draw and where the hierarchy lies, it does not decide.
+   */
+  spineIds: Set<string>
+  /** Which spine node each satellite blooms from. See `spineGraph`. */
+  anchors: Map<string, string>
   onSelect: (id: string | null) => void
   onSettledChange: (settled: boolean) => void
   onZoomChange: (zoom: number) => void
   onPinnedChange: (pinned: string[]) => void
   onHover: (node: GraphNode | null) => void
-  /** How many cycles the flow layout had to break to layer the graph. */
-  onDagLoops: (count: number) => void
 }
 
 function Scene(props: SceneProps) {
@@ -316,23 +185,20 @@ function Scene(props: SceneProps) {
     edges,
     palette,
     mode,
-    layout,
     selectedId,
     highlight,
     reducedMotion,
     pinnedIds,
+    spineIds,
+    anchors,
     onSelect,
     onSettledChange,
     onZoomChange,
     onPinnedChange,
     onHover,
-    onDagLoops,
   } = props
 
   const is3d = mode === "3d"
-  const flow = layout === "flow"
-  /** The renderer's node-size unit, which the collision radius is sized from. */
-  const relSize = is3d ? NODE_REL_SIZE_3D : NODE_REL_SIZE_2D
   const graphRef = useRef<GraphMethods<SceneNode, SceneLink> | undefined>(
     undefined,
   )
@@ -424,7 +290,7 @@ function Scene(props: SceneProps) {
       const eased = 1 - (1 - t) ** 3
       const direction = running.from.direction
         .clone()
-        .lerp(fitDirection(flow), eased)
+        .lerp(fitDirection(), eased)
         .normalize()
       const distance =
         running.from.distance +
@@ -454,58 +320,16 @@ function Scene(props: SceneProps) {
     shouldFit.current = true
   }
 
-  // A layout switch is a new picture too, and this is not optional: force and
-  // flow put the same nodes in wholly different places, so keeping the old
-  // camera means framing one arrangement for the other. It clipped -- switching
-  // to flow left the outermost nodes and their labels off the canvas edge,
-  // because a mode change remounts the canvas and refits while a *layout*
-  // change does neither.
-  const lastLayout = useRef(layout)
-  if (lastLayout.current !== layout) {
-    lastLayout.current = layout
-    shouldFit.current = true
-  }
-
-  /**
-   * The x each layered node was assigned by the flow layout.
-   *
-   * `dagMode` implements a layer by *fixing* `node.fx`, which is the same
-   * channel a pin uses -- so unpinning a node in flow mode has to put it back
-   * on its column rather than cutting it loose, and that column number has to
-   * come from somewhere. It is read back in `handleFinishUpdate`, which is the
-   * hook that fires immediately after the layering is applied.
-   */
-  const layerX = useRef(new Map<string, number>())
-
-  /**
-   * Reheat the simulation, but not before it exists.
-   *
-   * `d3ReheatSimulation` sets `engineRunning`, and the very next frame ticks
-   * whatever layout the library has built -- which, between mount and the
-   * library's first (debounced) update, is nothing at all. Reheating in that
-   * window throws inside the render loop. Every reheat goes through here so
-   * the window is closed once rather than at each call site.
-   */
-  const engineReady = useRef(false)
-  const reheat = useCallback(() => {
-    if (!engineReady.current) return
-    graphRef.current?.d3ReheatSimulation()
-  }, [])
-
   /**
    * Pins are layout *constraints*, so they are applied to the simulation's
    * own `fx`/`fy`/`fz` and the layout is reheated -- the rest of the graph
    * then settles around them. Overriding drawn positions instead would leave
    * the simulation working from coordinates the user can see are wrong. The
    * third axis is the only thing 3D adds here.
-   *
-   * Returns whether anything moved, because two callers need to know: the
-   * effect below, and `handleFinishUpdate` -- `three-forcegraph` unfixes
-   * *every* node when `dagMode` is switched off, so leaving flow mode would
-   * otherwise silently drop the user's pins.
    */
-  const applyPins = useCallback(() => {
-    const wanted = pinnedRef.current
+  useEffect(() => {
+    const wanted = new Set(pinnedIds)
+    pinnedRef.current = wanted
     let changed = false
     for (const node of data.nodes) {
       if (wanted.has(node.id)) {
@@ -515,29 +339,17 @@ function Scene(props: SceneProps) {
           node.fz = node.z ?? 0
           changed = true
         }
-        continue
+      } else if (node.fx !== undefined) {
+        node.fx = undefined
+        node.fy = undefined
+        node.fz = undefined
+        changed = true
       }
-      // Not pinned. In flow mode the layer axis belongs to the layout, so an
-      // unpinned layered node keeps its column and only frees the others.
-      const layer =
-        flow && isFlowNode(node) ? layerX.current.get(node.id) : undefined
-      if (node.fx === layer && node.fy === undefined && node.fz === undefined) {
-        continue
-      }
-      node.fx = layer
-      node.fy = undefined
-      node.fz = undefined
-      changed = true
     }
-    return changed
-  }, [data, flow])
-
-  useEffect(() => {
-    pinnedRef.current = new Set(pinnedIds)
-    if (!applyPins()) return
+    if (!changed) return
     onSettledChange(false)
-    reheat()
-  }, [pinnedIds, applyPins, onSettledChange, reheat])
+    graphRef.current?.d3ReheatSimulation()
+  }, [pinnedIds, data, onSettledChange])
 
   const showLabels = data.nodes.length <= LABEL_LIMIT
 
@@ -560,15 +372,6 @@ function Scene(props: SceneProps) {
     [palette, selectedId, highlight],
   )
 
-  // Scale by degree in 3D only: it is a depth/structure cue that keeps
-  // hubs legible while the camera turns, and the 2D reading view is
-  // better off uniform (task 0050 prefers readability in the default).
-  const degreeScale = useCallback(
-    (node: SceneNode) =>
-      is3d ? 1 + Math.log1p(degrees.get(node.id) ?? 0) * 0.6 : 1,
-    [is3d, degrees],
-  )
-
   const nodeVal = useCallback(
     (node: SceneNode) => {
       let value = 1
@@ -576,291 +379,67 @@ function Scene(props: SceneProps) {
       // The container every step hangs off, so it reads as the anchor.
       else if (node.type === "Process") value = 6
       else if (selectedId && highlight.nodeIds.has(node.id)) value = 2.5
-      return value * degreeScale(node)
+      if (!is3d) return value
+      // Scale by degree in 3D only: it is a depth/structure cue that keeps
+      // hubs legible while the camera turns, and the 2D reading view is
+      // better off uniform (task 0050 prefers readability in the default).
+      return value * (1 + Math.log1p(degrees.get(node.id) ?? 0) * 0.6)
     },
-    [selectedId, highlight, degreeScale],
+    [selectedId, highlight, is3d, degrees],
   )
 
   /**
-   * The node's size *as a fact about the graph*: type and degree, with the
-   * selection deliberately left out.
+   * The world radius `r3f-forcegraph` draws a node at.
    *
-   * This, not `nodeVal`, is what the collision radius is sized from. A
-   * selected node draws larger, and if the layout followed that, clicking a
-   * node would shove its neighbours aside -- a graph that rearranges itself
-   * when you point at something is far worse than a moment of overlap around
-   * the one node you are already looking at. The difference is a few world
-   * units and `COLLIDE_PADDING` absorbs most of it.
+   * `nodeRelSize` is the area per unit of `nodeVal`, and the library derives the
+   * sphere radius as `cbrt(val * relSize / (4/3 PI))`. The collision force has
+   * to agree with that or nodes either overlap anyway or reserve room they never
+   * use, so the formula is repeated here rather than approximated.
    */
-  const layoutVal = useCallback(
-    (node: SceneNode) => (node.type === "Process" ? 6 : 1) * degreeScale(node),
-    [degreeScale],
-  )
-  const layoutValRef = useRef(layoutVal)
-  layoutValRef.current = layoutVal
-
-  const linkDistance = is3d ? LINK_DISTANCE_3D : LINK_DISTANCE_2D
-
-  const anchors = useMemo(
-    () => processAnchors(nodes, edges, { is3d, linkDistance }),
-    [nodes, edges, is3d, linkDistance],
+  const nodeRadius = useCallback(
+    (node: SceneNode) => Math.cbrt((nodeVal(node) * 4) / ((4 / 3) * Math.PI)),
+    [nodeVal],
   )
 
   /**
-   * Configure the simulation (task 0054).
+   * Install the layout forces (task 0059).
    *
-   * Before this, nothing here was set at all: the picture was d3-force's stock
-   * defaults, which is why nodes overlapped and everything bunched. Every
-   * number is justified in `forces.ts`, next to the constant rather than here.
-   *
-   * The forces are installed through `d3Force`, the escape hatch
-   * `three-forcegraph` provides for exactly this, so the library still owns
-   * the simulation and we own only its configuration -- the same line task
-   * 0043 drew for the meshes.
+   * 3D only, deliberately. 2D is a flat reading view nobody has complained
+   * about, and changing both at once is how the 2D/3D divergence in tasks
+   * 0053–0055 started.
    */
+  // Read by the introspection helper, which must not re-register whenever a
+  // hover changes `nodeVal`'s identity -- tearing `window.__ariadneGraph` down
+  // and rebuilding it mid-measurement is how a spec sees `undefined`.
+  const nodeRadiusRef = useRef(nodeRadius)
+  nodeRadiusRef.current = nodeRadius
+
   useEffect(() => {
     const graph = graphRef.current
-    if (!graph) return
-    const setForce = graph.d3Force as unknown as (
-      name: string,
-      force: unknown,
-    ) => void
-
-    graph.d3Force("link")?.distance(linkDistance)
-    graph
-      .d3Force("charge")
-      ?.strength(
-        flow
-          ? is3d
-            ? CHARGE_STRENGTH_FLOW_3D
-            : CHARGE_STRENGTH_FLOW_2D
-          : is3d
-            ? CHARGE_STRENGTH_3D
-            : CHARGE_STRENGTH_2D,
-      )
-      .distanceMax(is3d ? CHARGE_DISTANCE_MAX_3D : CHARGE_DISTANCE_MAX_2D)
-
-    setForce(
-      "collide",
-      collideForce(
-        (node) =>
-          nodeRadius(layoutValRef.current(node as SceneNode), relSize) +
-          COLLIDE_PADDING,
-      ),
-    )
-    setForce(
-      "cluster",
-      anchors.size === 0
-        ? null
-        : clusterForce(anchors, (node) => (node as SceneNode).id, {
-            // In flow mode the layer axis is the DAG's; pulling on it too
-            // would put the islands and the layers in a tug of war.
-            frozenAxis: flow ? "x" : undefined,
-          }),
-    )
-    reheat()
-  }, [is3d, flow, linkDistance, anchors, relSize, reheat])
-
-  /**
-   * Cycles the flow layout had to break.
-   *
-   * `dagMode` needs an acyclic graph and real process graphs are not acyclic --
-   * a rework loop ("send it back to inspection") is a cycle, and it is a
-   * finding, not a defect. Left unhandled, `three-forcegraph` *throws* on the
-   * first one and the view goes blank, so the decision here is deliberate:
-   * report the loop and lay the graph out anyway, with the back-edge simply
-   * not constraining the layering. The count is surfaced in the toolbar rather
-   * than swallowed, because a graph that could not be fully layered should say
-   * so instead of quietly showing an approximation.
-   */
-  const dagLoops = useRef(0)
-  const handleDagError = useCallback(() => {
-    dagLoops.current += 1
-  }, [])
-
-  /**
-   * When the layering will re-run, and therefore when the count is stale.
-   *
-   * Tracked during render rather than in an effect, for the same reason
-   * `shouldFit` above is: the flag has to be set before the library's
-   * (debounced) update runs, and `handleFinishUpdate` -- which fires at the end
-   * of that update, with every loop already reported -- is where it is read.
-   *
-   * The first attempt used an invalidation-only effect (`[flow, data]` in the
-   * dependency list, neither referenced in the body) and a microtask. It was
-   * wrong twice over: the ordering against the microtask was not guaranteed,
-   * and Biome's `useExhaustiveDependencies` fix quietly deleted both
-   * dependencies as unused, leaving a count that never reset. A ref compared
-   * during render cannot be stripped by a linter and has no ordering to lose.
-   */
-  const lastDagInput = useRef({ data, flow })
-  const dagStale = useRef(true)
-  if (
-    lastDagInput.current.data !== data ||
-    lastDagInput.current.flow !== flow
-  ) {
-    lastDagInput.current = { data, flow }
-    dagLoops.current = 0
-    dagStale.current = true
-  }
-
-  /**
-   * The built label sprites, by node id, so the declutter pass can reach them
-   * without walking the scene graph every frame.
-   */
-  const labelSprites = useRef(new Map<string, LabelEntry>())
-
-  useEffect(() => {
-    const sprites = labelSprites.current
-    if (!showLabels) {
-      sprites.clear()
-      return
+    if (!graph || !is3d) return
+    const forces = layoutForces(data.nodes, edges, { spineIds, anchors })
+    for (const [name, force] of Object.entries(forces)) {
+      graph.d3Force(name, force as never)
     }
-    const live = new Set(data.nodes.map((node) => node.id))
-    for (const id of [...sprites.keys()]) {
-      if (!live.has(id)) sprites.delete(id)
-    }
-  }, [data, showLabels])
+    graph.d3ReheatSimulation()
+  }, [is3d, data, edges, spineIds, anchors])
 
   const nodeThreeObject = useCallback(
     (node: SceneNode) => {
       if (!showLabels) return null as unknown as Object3D
       const dimmed = Boolean(selectedId) && !highlight.nodeIds.has(node.id)
-      const text = shortLabel(node.label || node.id)
       // Sprites are billboards, so labels face the camera in 3D for free --
       // which is the property 3D needs and 2D never exercised.
-      //
-      // 3D additionally draws them in screen space, at one fixed pixel height
-      // (see `LABEL_PX`). 2D is left exactly as it was: under an orthographic
-      // camera a world-space sprite is already uniform, and its growing with
-      // the zoom is the right behaviour for a diagram you read flat.
-      //
-      // The viewport is read from a *ref*, and deliberately is not a
-      // dependency of this callback. Making it one rebuilds every node object
-      // whenever the canvas resizes, which is both wasteful and enough churn
-      // to break the settling handshake on a mode switch -- the pixel height
-      // is re-applied per frame in `declutterLabels` instead.
       const sprite = makeLabelSprite(
-        text,
+        shortLabel(node.label || node.id),
         dimmed ? palette.dim : palette.foreground,
-        is3d
-          ? screenLabelScale(camera, sizeRef.current, LABEL_PX)
-          : LABEL_WORLD_HEIGHT,
-        // The halo is the 3D backdrop token, so a label reads as if it were
-        // sitting on the empty scene however much geometry it happens to
-        // cross. Both are theme tokens; neither is a literal.
-        { screenSpace: is3d, halo: is3d ? palette.space : undefined },
+        6,
       )
-      const offsetY = nodeRadius(nodeVal(node), relSize) + 3.5
-      sprite.position.set(0, offsetY, 0)
-      // Registered in both modes: 2D never runs the declutter pass, but the
-      // introspection below has to be able to report that it did not.
-      labelSprites.current.set(node.id, {
-        sprite,
-        aspect: labelAspect(text),
-        offsetY,
-      })
+      sprite.position.set(0, nodeVal(node) ** (1 / 3) * 4 + 3.5, 0)
       return sprite
     },
-    [
-      showLabels,
-      palette,
-      selectedId,
-      highlight,
-      nodeVal,
-      is3d,
-      camera,
-      relSize,
-    ],
+    [showLabels, palette, selectedId, highlight, nodeVal],
   )
-
-  /**
-   * **Decision (task 0053): which label survives a collision.**
-   *
-   * Not the nearest to the camera -- that was the old, accidental rule and the
-   * whole complaint. The order here is the order the *reading task* cares
-   * about ("check a fact against its evidence", task 0044): whatever is
-   * selected, then its neighbours, then the `Process` that contains
-   * everything, then hubs by degree. Depth is not in it.
-   *
-   * A real collision pass was chosen over the cheaper options (a zoom
-   * threshold, or labelling only the selection and its neighbours) because
-   * those all fail the binding constraint: with nothing selected, a 25-node
-   * graph would show no text at all, which is a worse view than the one being
-   * fixed. A collision pass instead hides the *minimum* that has to go, and
-   * hidden labels come back as soon as zooming or orbiting parts them.
-   */
-  const labelRank = useCallback(
-    (node: SceneNode) => {
-      if (node.id === selectedId) return 1e9
-      if (selectedId && highlight.nodeIds.has(node.id)) return 1e8
-      const degree = degrees.get(node.id) ?? 0
-      return (node.type === "Process" ? 1e4 : 0) + degree
-    },
-    [selectedId, highlight, degrees],
-  )
-
-  /**
-   * Hide the labels that would be drawn on top of one another.
-   *
-   * Run from `useFrame`, so it costs nothing once the view has settled and
-   * stopped rendering; it never calls `invalidate` itself, so it cannot keep
-   * the loop alive. Above `LABEL_LIMIT` there are no labels at all and this
-   * returns immediately -- which is why the 1200-node settling spec is
-   * unaffected. Below it the pass is a sort plus a greedy scan over at most
-   * 250 rectangles.
-   */
-  const declutterLabels = useCallback(() => {
-    if (!is3d || !showLabels) return
-    const { width, height } = sizeRef.current
-    // The pixel height, re-derived from the live viewport: this is also where
-    // a resize reaches the labels (see `nodeThreeObject`).
-    const scaleY = screenLabelScale(camera, sizeRef.current, LABEL_PX)
-    const projected = new Vector3()
-    const candidates: { sprite: Sprite; rank: number; rect: Rect }[] = []
-
-    for (const node of data.nodes) {
-      const entry = labelSprites.current.get(node.id)
-      if (!entry) continue
-      entry.sprite.scale.set(scaleY * entry.aspect, scaleY, 1)
-      if (node.x === undefined) {
-        entry.sprite.visible = false
-        continue
-      }
-      projected
-        .set(node.x, (node.y ?? 0) + entry.offsetY, node.z ?? 0)
-        .project(camera)
-      if (projected.z > 1) {
-        entry.sprite.visible = false
-        continue
-      }
-      const x = (projected.x * 0.5 + 0.5) * width
-      const y = (-projected.y * 0.5 + 0.5) * height
-      const rect = labelInkRect(x, y, LABEL_PX, entry.aspect)
-      if (
-        rect.right < 0 ||
-        rect.left > width ||
-        rect.bottom < 0 ||
-        rect.top > height
-      ) {
-        entry.sprite.visible = false
-        continue
-      }
-      candidates.push({ sprite: entry.sprite, rank: labelRank(node), rect })
-    }
-
-    candidates.sort((a, b) => b.rank - a.rank)
-    const kept: Rect[] = []
-    for (const candidate of candidates) {
-      const clash = kept.some((rect) => rectsOverlap(rect, candidate.rect))
-      candidate.sprite.visible = !clash
-      if (!clash) kept.push(candidate.rect)
-    }
-  }, [is3d, showLabels, data, camera, labelRank])
-
-  // Registered after the camera frame above, so it sees the pose this frame
-  // will actually be drawn with -- including the last frame of the intro move.
-  useFrame(declutterLabels)
 
   const linkColor = useCallback(
     (link: SceneLink) => {
@@ -870,77 +449,31 @@ function Scene(props: SceneProps) {
     [palette, selectedId, highlight],
   )
 
-  /**
-   * Link width is in *world* units, so it had to grow with the spacing.
-   *
-   * This is the one place the tuning made something worse before it was
-   * caught. A 0.5-unit link drew about 3.5 pixels wide against the old packed
-   * layout; against the tuned one the camera sits five times further back and
-   * the same link is sub-pixel -- long, faint and impossible to follow, which
-   * is the opposite of what spreading the graph out was for. The widths below
-   * are the old ones scaled by the same factor the node size was (`relSize`
-   * over the stock 4), so an edge keeps its weight relative to what it
-   * connects.
-   *
-   * Deliberately width and not colour: the edge colour is a theme token and
-   * darkening it to compensate would be styling around a geometry bug.
-   */
   const linkWidth = useCallback(
     (link: SceneLink) => {
       const highlighted =
         Boolean(selectedId) && highlight.edgeKeys.has(link.key)
-      const scale = relSize / 4
-      if (!is3d) return (highlighted ? 1.4 : 0.5) * scale
+      if (!is3d) return highlighted ? 1.4 : 0.5
       // Thicker in 3D: a tube catches the lighting and reads as a solid
       // strand, where a hairline disappears the moment it turns edge-on.
-      return (highlighted ? 2.2 : 0.9) * scale
+      return highlighted ? 2.2 : 0.9
     },
-    [selectedId, highlight, is3d, relSize],
+    [selectedId, highlight, is3d],
   )
 
   const fitToGraph = useCallback(() => {
     const bbox = graphRef.current?.getGraphBbox()
     if (!bbox) return
     // The drawn box and the node positions inside it: the fit needs both, and
-    // what separates them is the room the node spheres take (see `fitCamera`).
-    // A 3D label no longer shows up in the drawn box at all, so each point
-    // also carries the fraction of the frame its own label will cover.
-    const points: FitPoint[] = data.nodes
+    // what separates them is the room the labels take (see `fitCamera`).
+    const points = data.nodes
       .filter((node) => node.x !== undefined)
-      .map((node) => {
-        const position = positionOf(node)
-        if (!is3d || !showLabels) return { position }
-        const aspect = labelAspect(shortLabel(node.label || node.id))
-        return {
-          position,
-          marginX: (LABEL_PX * aspect) / Math.max(size.width, 1),
-          marginY: (LABEL_PX * 2) / Math.max(size.height, 1),
-        }
-      })
-    fitCamera(
-      mode,
-      camera,
-      rig.current,
-      size,
-      bbox as Bbox,
-      points,
-      fitDirection(flow),
-    )
+      .map(positionOf)
+    fitCamera(mode, camera, rig.current, size, bbox as Bbox, points)
     onZoomChange(rig.current.zoom)
     updateFog()
     invalidate()
-  }, [
-    mode,
-    is3d,
-    showLabels,
-    camera,
-    size,
-    data,
-    invalidate,
-    onZoomChange,
-    updateFog,
-    flow,
-  ])
+  }, [mode, camera, size, data, invalidate, onZoomChange, updateFog])
 
   /**
    * Reframe when the canvas changes size (task 0052).
@@ -966,28 +499,9 @@ function Scene(props: SceneProps) {
 
   /** The meshes have finished rebuilding: paint them. */
   const handleFinishUpdate = useCallback(() => {
-    // This fires at the end of the library's update, which is where the flow
-    // layout has just written its layer coordinates -- so it is the one moment
-    // they can be read back, and the one moment the pins it may have cleared
-    // can be put back.
-    if (flow) {
-      for (const node of data.nodes) {
-        if (!isFlowNode(node) || node.fx === undefined) continue
-        if (pinnedRef.current.has(node.id)) continue
-        layerX.current.set(node.id, node.fx)
-      }
-    } else {
-      layerX.current.clear()
-    }
-    engineReady.current = true
-    if (dagStale.current) {
-      dagStale.current = false
-      onDagLoops(flow ? dagLoops.current : 0)
-    }
-    if (applyPins()) reheat()
     dirtyUntil.current = performance.now() + 200
     invalidate()
-  }, [invalidate, flow, data, applyPins, reheat, onDagLoops])
+  }, [invalidate])
 
   const handleEngineStop = useCallback(() => {
     if (shouldFit.current && !userMovedCamera.current) {
@@ -999,7 +513,7 @@ function Scene(props: SceneProps) {
         introDone.current = true
         intro.current = {
           start: performance.now(),
-          from: introPose(rig.current, fitDirection(flow)),
+          from: introPose(rig.current),
         }
         invalidate()
         return
@@ -1007,7 +521,7 @@ function Scene(props: SceneProps) {
     }
     onSettledChange(true)
     invalidate()
-  }, [fitToGraph, onSettledChange, invalidate, is3d, reducedMotion, flow])
+  }, [fitToGraph, onSettledChange, invalidate, is3d, reducedMotion])
 
   // Selection, palette and filters all change what the meshes look like.
   // Deliberately dependency-free: any render can be the one that did.
@@ -1086,7 +600,7 @@ function Scene(props: SceneProps) {
           onPinnedChange([...new Set([...pinnedRef.current, node.id])])
           onSettledChange(false)
           setDragging(true)
-          reheat()
+          graphRef.current?.d3ReheatSimulation()
         } else {
           // Empty space: 2D can only pan; 3D orbits, and pans on shift.
           drag.mode = mode === "2d" || drag.pan ? "pan" : "orbit"
@@ -1160,7 +674,6 @@ function Scene(props: SceneProps) {
     onZoomChange,
     onPinnedChange,
     onSettledChange,
-    reheat,
   ])
 
   useEffect(() => {
@@ -1213,27 +726,6 @@ function Scene(props: SceneProps) {
         const { x, y, z } = positionOf(node)
         return { x, y, z }
       },
-      /**
-       * Every settled position, with the radius the renderer draws there
-       * (task 0054).
-       *
-       * The radius is the point: "no two nodes overlap" is only a testable
-       * claim if a spec can ask how big each node actually is, and
-       * `cbrt(nodeVal) * nodeRelSize` is a fact about the library's geometry
-       * that a spec should not be re-deriving. Positions, not projections, so
-       * the answer is the same in 2D and 3D and independent of the camera.
-       */
-      positions: () =>
-        data.nodes
-          .filter((node) => node.x !== undefined)
-          .map((node) => ({
-            id: node.id,
-            type: node.type,
-            x: node.x ?? 0,
-            y: node.y ?? 0,
-            z: node.z ?? 0,
-            radius: nodeRadius(nodeVal(node), relSize),
-          })),
       cameraDepth: (id: string) => {
         const node = data.nodes.find((candidate) => candidate.id === id)
         return node ? depthOf(camera, positionOf(node)) : null
@@ -1278,50 +770,64 @@ function Scene(props: SceneProps) {
         }
       },
       /**
-       * The label sprites as drawn (task 0053): whether each survived the
-       * declutter pass, where its anchor projects to, and its size in pixels.
+       * What "looks sorted" means as numbers (task 0059).
        *
-       * Size in *pixels* is the point. "Label size no longer encodes camera
-       * distance" is only a testable claim once the drawn size is readable
-       * from outside, and a WebGL canvas offers no other way to read it.
+       * The 0053–0057 sequence produced five tasks where every check passed and
+       * the owner disliked the result, because nothing measured the property
+       * actually being complained about. These are that property:
        *
-       * `x`/`y` are the centre of the drawn ink and `widthPx`/`heightPx` its
-       * extent -- the same box `labelInkRect` gives the declutter pass, minus
-       * its clearance, so "these two labels overlap" means the same thing to a
-       * spec as it does to the renderer.
+       * - `edgeLengthCv` -- the coefficient of variation of edge length. This is
+       *   "normalise the edge lengths" stated so it can be falsified. 0 means
+       *   every edge is identical; the stock layout is far from it.
+       * - `minSurfaceGap` -- the closest approach between two node *surfaces*,
+       *   not centres. Negative means spheres interpenetrate, which is the
+       *   hairball's most visible symptom and what the collision force exists
+       *   to prevent.
        */
-      labels: () => {
-        const projected = new Vector3()
-        const out = []
-        for (const node of data.nodes) {
-          const entry = labelSprites.current.get(node.id)
-          if (!entry || node.x === undefined) continue
-          projected
-            .set(node.x, (node.y ?? 0) + entry.offsetY, node.z ?? 0)
-            .project(camera)
-          const drawn = labelHeightPx(mode, camera, size, entry.sprite.scale.y)
-          const rect = labelInkRect(
-            (projected.x * 0.5 + 0.5) * size.width,
-            (-projected.y * 0.5 + 0.5) * size.height,
-            drawn,
-            entry.aspect,
-          )
-          out.push({
-            id: node.id,
-            visible: entry.sprite.visible,
-            x: (rect.left + rect.right) / 2,
-            y: (rect.top + rect.bottom) / 2,
-            widthPx: rect.right - rect.left - 2 * LABEL_GAP,
-            heightPx: rect.bottom - rect.top - 2 * LABEL_GAP,
-          })
+      layout: () => {
+        const byId = new Map(data.nodes.map((node) => [node.id, node]))
+        const lengths: number[] = []
+        for (const link of data.links) {
+          const a =
+            typeof link.source === "string"
+              ? byId.get(link.source)
+              : link.source
+          const b =
+            typeof link.target === "string"
+              ? byId.get(link.target)
+              : link.target
+          if (!a || !b || a.x === undefined || b.x === undefined) continue
+          lengths.push(positionOf(a).distanceTo(positionOf(b)))
         }
-        return out
+        const mean =
+          lengths.reduce((sum, n) => sum + n, 0) / (lengths.length || 1)
+        const variance =
+          lengths.reduce((sum, n) => sum + (n - mean) ** 2, 0) /
+          (lengths.length || 1)
+
+        let minSurfaceGap = Number.POSITIVE_INFINITY
+        const placed = data.nodes.filter((node) => node.x !== undefined)
+        for (let i = 0; i < placed.length; i += 1) {
+          for (let j = i + 1; j < placed.length; j += 1) {
+            const gap =
+              positionOf(placed[i]).distanceTo(positionOf(placed[j])) -
+              nodeRadiusRef.current(placed[i]) -
+              nodeRadiusRef.current(placed[j])
+            minSurfaceGap = Math.min(minSurfaceGap, gap)
+          }
+        }
+
+        return {
+          edgeLengths: lengths,
+          edgeLengthCv: mean > 0 ? Math.sqrt(variance) / mean : 0,
+          minSurfaceGap: Number.isFinite(minSurfaceGap) ? minSurfaceGap : 0,
+        }
       },
     }
     return () => {
       window.__ariadneGraph = undefined
     }
-  }, [data, camera, size, raycaster, scene, mode, nodeVal, relSize])
+  }, [data, camera, size, raycaster, scene])
 
   // The camera is created by the Canvas, so the rig's zoom has to be pushed
   // onto it once on mount -- otherwise the first wheel event zooms from a
@@ -1366,14 +872,7 @@ function Scene(props: SceneProps) {
         graphData={data}
         numDimensions={is3d ? 3 : 2}
         nodeId="id"
-        nodeRelSize={relSize}
-        // Flow mode (task 0054). `dagNodeFilter` is the stated rule for which
-        // types get a layer at all (see `forces.ts`); `onDagError` is what
-        // keeps a cyclic graph -- which every real one is -- from throwing.
-        dagMode={flow ? FLOW_DAG_MODE : undefined}
-        dagNodeFilter={dagNodeFilter}
-        dagLevelDistance={is3d ? DAG_LEVEL_DISTANCE_3D : DAG_LEVEL_DISTANCE_2D}
-        onDagError={handleDagError}
+        nodeRelSize={4}
         nodeColor={nodeColor}
         nodeVal={nodeVal}
         nodeOpacity={1}
@@ -1389,14 +888,26 @@ function Scene(props: SceneProps) {
         // they look alive and never stop, which is the one thing this view
         // may not do.
         linkCurvature={is3d ? 0.12 : 0}
-        // Also world units, and scaled with everything else for the same
-        // reason the link width is.
-        linkDirectionalArrowLength={(is3d ? 4 : 3) * (relSize / 4)}
+        linkDirectionalArrowLength={is3d ? 4 : 3}
         linkDirectionalArrowRelPos={1}
         linkDirectionalArrowColor={linkColor}
         warmupTicks={reducedMotion ? 400 : 0}
         cooldownTicks={reducedMotion ? 0 : Number.POSITIVE_INFINITY}
-        cooldownTime={reducedMotion ? 0 : 6000}
+        // 3D converges much faster now that collision does the spacing:
+        // measured max per-frame travel decays 110 -> 20 -> 8 -> 3 -> 1 world
+        // units over the first 2.5 s and is imperceptible after that, but the
+        // engine used to keep ticking to 6 s and only then report `settled`.
+        // Those last seconds moved nothing and merely delayed the fit, which
+        // is the "it keeps moving" half of task 0057.
+        cooldownTime={reducedMotion ? 0 : is3d ? 2500 : 6000}
+        // Settle deliberately, and end. The stock 0.0228 decay with a
+        // collision force takes far longer than it needs to on a graph this
+        // size, and a long tail of imperceptible motion is what task 0057 was
+        // filed about. Higher decay plus a higher alphaMin stops the
+        // simulation while it is still moving visibly, rather than crawling.
+        d3AlphaDecay={is3d ? 0.045 : 0.0228}
+        d3AlphaMin={is3d ? 0.008 : 0}
+        d3VelocityDecay={is3d ? 0.45 : 0.4}
         d3AlphaTarget={dragging ? 0.3 : 0}
         onEngineStop={handleEngineStop}
         onFinishUpdate={handleFinishUpdate}
