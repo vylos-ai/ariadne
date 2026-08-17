@@ -25,8 +25,9 @@ from app.ariadne.schema import Edge, EdgeType, Node
 _FIND_SCORE_THRESHOLD = 0.5
 
 # Edge types followed by what_happens' downstream closure, in the
-# source -> target direction ("what does X lead to").
-_DOWNSTREAM_EDGE_TYPES = {EdgeType.TRIGGERS, EdgeType.PRODUCES}
+# source -> target direction ("what does X lead to"): the tree edge, plus the
+# data a step leaves behind it.
+_DOWNSTREAM_EDGE_TYPES = {EdgeType.THEN, EdgeType.WRITES}
 
 
 @dataclass
@@ -172,7 +173,7 @@ def path(store: GraphStore, from_id: str, to_id: str) -> PathResult:
 
 
 def what_happens(store: GraphStore, node_id: str) -> list[NeighborFact]:
-    """Downstream closure over ``triggers``/``produces`` edges from ``node_id``."""
+    """Downstream closure over ``then``/``writes`` edges from ``node_id``."""
     if store.get_node(node_id) is None:
         return []
 

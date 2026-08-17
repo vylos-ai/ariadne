@@ -1,4 +1,6 @@
 import { expect, type Page, test } from "@playwright/test"
+import { DATA_LAYER_GAP } from "@/components/Graph/forces"
+import { SPINE_TYPES } from "@/components/Graph/model"
 
 /**
  * Graph view (task 0044).
@@ -90,7 +92,7 @@ test.describe("graph view", () => {
 
     // The legend reports what is on screen, per node type.
     await expect(page.getByTestId("graph-legend")).toBeVisible()
-    await expect(page.getByTestId("legend-toggle-ProcessStep")).toBeVisible()
+    await expect(page.getByTestId("legend-toggle-Step")).toBeVisible()
   })
 
   test("selecting a node highlights its neighbours and dims the rest", async ({
@@ -130,7 +132,7 @@ test.describe("graph view", () => {
 
     await page
       .getByTestId("node-list-item")
-      .filter({ hasText: "Inspect returned item" })
+      .filter({ hasText: "Does the returned item pass inspection?" })
       .first()
       .click()
 
@@ -248,16 +250,17 @@ test.describe("graph view", () => {
       const size = 2000
       const nodes = Array.from({ length: size }, (_, index) => ({
         id: `n${index}`,
-        type: index % 7 === 0 ? "Process" : "ProcessStep",
+        type: index % 7 === 0 ? "Process" : "Step",
         label: `Node ${index}`,
         properties: {},
         evidence_ids: [],
         is_evidence: false,
       }))
       const edges = Array.from({ length: size - 1 }, (_, index) => ({
-        type: "triggers",
+        type: "then",
         source: `n${index}`,
         target: `n${index + 1}`,
+        properties: {},
         evidence_ids: ["e1"],
       }))
       return route.fulfill({
@@ -363,7 +366,15 @@ test.describe("graph view: 3D mode", () => {
 
   test("switching mode keeps the current selection", async ({ page }) => {
     await gotoGraph(page)
-    await page.getByTestId("node-list-item").first().click()
+
+    // A node 3D actually draws. 3D shows the tree only (docs/process-model.md
+    // §9), so selecting whatever happens to sort first in 2D -- the `Process`
+    // root, which is deliberately off the spine -- would make this a spec about
+    // list ordering rather than about the selection surviving the switch.
+    const onSpine = page.locator(
+      '[data-testid="node-list-item"][data-node-type="Step"]',
+    )
+    await onSpine.first().click()
     const detail = page.getByTestId("node-detail")
     // The panel renders a skeleton first, and that has no id on it yet.
     await expect(detail).toHaveAttribute("data-node-id", /.+/)
@@ -400,12 +411,68 @@ test.describe("graph view: 3D mode", () => {
     expect((await readState(page)).settled).toBe(true)
   })
 
+  /**
+   * What the third axis is *for* (docs/process-model.md §9), asserted in two
+   * halves because either one alone is satisfiable by accident.
+   *
+   * This spec used to assert only `depthSpread() > 0`, and it passed on
+   * floating-point noise: it measured 7.5e-7 world units, because every fork
+   * in the gold tree is two-way and the old spine was therefore planar by
+   * coincidence. A spec that reports safety it does not provide is worse than
+   * no spec.
+   */
   test("the 3D layout is genuinely three-dimensional", async ({ page }) => {
+    const depthSpread = () =>
+      page.evaluate(() => window.__ariadneGraph?.depthSpread())
+
     await goto3d(page)
-    const spread = await page.evaluate(() =>
-      window.__ariadneGraph?.depthSpread(),
-    )
-    expect(spread!).toBeGreaterThan(0)
+    // Half one: the tree is a *surface*. Reingold-Tilford is planar, so with
+    // nothing drilled into there is no depth at all -- and that is a claim,
+    // not an absence.
+    expect((await depthSpread())!).toBeLessThan(1)
+
+    // Half two: drilling into a decision extrudes its data dependencies off
+    // that surface, by a real distance rather than a rounding error.
+    await page
+      .getByTestId("node-list-item")
+      .filter({ hasText: "Does the returned item pass inspection?" })
+      .first()
+      .click()
+    await waitForSettled(page)
+    expect((await depthSpread())!).toBeGreaterThan(DATA_LAYER_GAP * 0.9)
+  })
+
+  /**
+   * The drill-down's claim (task 0068): opening a `Decision` shows the data it
+   * cannot be made without -- the transitive closure under its predicate --
+   * classified exactly as `readiness.py` classifies it. The set itself is
+   * pinned against the shared fixture in `model.test.ts`; what this adds is
+   * that the running app actually draws and lists it.
+   */
+  test("a decision drills down to the data it cannot be made without", async ({
+    page,
+  }) => {
+    await goto3d(page)
+    const treeOnly = (await readState(page)).nodes
+
+    await page
+      .getByTestId("node-list-item")
+      .filter({ hasText: "Does the returned item pass inspection?" })
+      .first()
+      .click()
+    await waitForSettled(page)
+
+    // The three inspection criteria, plus the warehouse role they are all
+    // sourced from: four nodes that were not on the tree.
+    expect((await readState(page)).nodes).toBe(treeOnly + 4)
+
+    const dependencies = page.getByTestId("dependency-item")
+    await expect(dependencies).toHaveCount(3)
+    // Nothing but a person holds any of them, which is why this decision is
+    // blocked rather than automatable.
+    for (const badge of await page.getByTestId("element-class").all()) {
+      await expect(badge).toHaveAttribute("data-element-class", "human-only")
+    }
   })
 
   test("honours prefers-reduced-motion in 3D", async ({ page }) => {
@@ -525,33 +592,54 @@ test.describe("graph view: 3D mode", () => {
   test("copes with a dense graph in 3D", async ({ page }) => {
     // 3D only earns its place on graphs too tangled to read flat, so the
     // size that matters is well past `LABEL_LIMIT`. It must still settle.
-    await page.route("**/api/v1/graph", (route) => {
-      const size = 1200
-      const nodes = Array.from({ length: size }, (_, index) => ({
-        id: `n${index}`,
-        type: index % 9 === 0 ? "Process" : "ProcessStep",
-        label: `Node ${index}`,
-        properties: {},
-        evidence_ids: [],
-        is_evidence: false,
-      }))
-      const edges = Array.from({ length: size * 2 - 2 }, (_, index) => ({
-        type: "triggers",
-        source: `n${index % (size - 1)}`,
-        target: `n${(index * 7 + 1) % size}`,
-        evidence_ids: ["e1"],
-      }))
-      return route.fulfill({
+    const size = 1200
+    const nodes = Array.from({ length: size }, (_, index) => ({
+      id: `n${index}`,
+      // Both spine types and a non-spine one, so the split below is doing
+      // real work rather than being true by the mock's accident.
+      type: index % 9 === 0 ? "Process" : index % 3 === 0 ? "Decision" : "Step",
+      label: `Node ${index}`,
+      properties: {},
+      evidence_ids: [],
+      is_evidence: false,
+    }))
+    const edges = Array.from({ length: size * 2 - 2 }, (_, index) => ({
+      type: "then",
+      source: `n${index % (size - 1)}`,
+      target: `n${(index * 7 + 1) % size}`,
+      properties: {},
+      evidence_ids: ["e1"],
+    }))
+    await page.route("**/api/v1/graph", (route) =>
+      route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({ nodes, edges, counts: {} }),
-      })
-    })
+      }),
+    )
+
+    // 3D draws the tree only (docs/process-model.md §9): every spine node
+    // reaches the scene and the `Process` roots do not. Derived from
+    // `SPINE_TYPES` itself and from the mock's own composition, so neither the
+    // number nor the rule behind it can silently drift away from the model.
+    const spineNodes = nodes.filter((node) => SPINE_TYPES.has(node.type))
+    const onSpine = spineNodes.length
+    expect(onSpine).toBeGreaterThan(0)
+    expect(onSpine).toBeLessThan(size) // the mock does exercise the split
+    // ...and it exercises it across more than one spine type, so an
+    // implementation keying off a single hardcoded type is caught.
+    expect(new Set(spineNodes.map((node) => node.type)).size).toBeGreaterThan(1)
 
     await goto3d(page)
     const state = await readState(page)
-    expect(state.nodes).toBe(1200)
+    expect(state.nodes).toBe(onSpine)
     expect(state.settled).toBe(true)
+
+    // This mock is deliberately *not* a tree -- its edges give most nodes
+    // several parents and plenty of cycles -- and Reingold-Tilford relies on
+    // the one-parent invariant. It still draws, as a spanning forest, and it
+    // says so rather than presenting the result as the process's shape.
+    await expect(page.getByTestId("tree-violations")).toBeVisible()
   })
 
   test("makes no off-host network requests in 3D", async ({ page }) => {

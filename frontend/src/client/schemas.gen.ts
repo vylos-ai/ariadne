@@ -84,6 +84,11 @@ export const GraphEdgeSchema = {
             type: 'string',
             title: 'Target'
         },
+        properties: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Properties'
+        },
         evidence_ids: {
             items: {
                 type: 'string'
@@ -93,7 +98,7 @@ export const GraphEdgeSchema = {
         }
     },
     type: 'object',
-    required: ['type', 'source', 'target', 'evidence_ids'],
+    required: ['type', 'source', 'target', 'properties', 'evidence_ids'],
     title: 'GraphEdge'
 } as const;
 
@@ -174,18 +179,6 @@ export const HTTPValidationErrorSchema = {
     },
     type: 'object',
     title: 'HTTPValidationError'
-} as const;
-
-export const MermaidPublicSchema = {
-    properties: {
-        mermaid: {
-            type: 'string',
-            title: 'Mermaid'
-        }
-    },
-    type: 'object',
-    required: ['mermaid'],
-    title: 'MermaidPublic'
 } as const;
 
 export const MessageSchema = {
@@ -290,6 +283,27 @@ export const PrivateUserCreateSchema = {
     type: 'object',
     required: ['email', 'password', 'full_name'],
     title: 'PrivateUserCreate'
+} as const;
+
+export const ProjectionPublicSchema = {
+    properties: {
+        format: {
+            type: 'string',
+            title: 'Format'
+        },
+        diagram: {
+            type: 'string',
+            title: 'Diagram'
+        }
+    },
+    type: 'object',
+    required: ['format', 'diagram'],
+    title: 'ProjectionPublic',
+    description: `A rendered diagram. The graph is the source of truth; this is a view.
+
+Text rather than a file: every projection is generated on demand from a
+graph query (CLAUDE.md), so there is nothing to store and nothing to keep
+in sync.`
 } as const;
 
 export const TokenSchema = {

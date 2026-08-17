@@ -20,7 +20,7 @@ import {
   zoomBy,
 } from "./camera"
 import type { GraphPalette } from "./colors"
-import { layoutForces } from "./forces"
+import { edgeCurvatures, layoutForces, NODE_REL_SIZE_3D } from "./forces"
 import { makeLabelSprite, shortLabel } from "./labels"
 import { edgeKey, type Neighborhood } from "./model"
 
@@ -172,6 +172,13 @@ type SceneProps = {
   spineIds: Set<string>
   /** Which spine node each satellite blooms from. See `spineGraph`. */
   anchors: Map<string, string>
+  /**
+   * Automation-readiness class per `DataElement` currently drilled into
+   * (docs/process-model.md §6). Colouring by it is what makes a decision's
+   * dependencies readable as *why* it cannot be automated rather than as a
+   * pile of data.
+   */
+  elementClasses: Map<string, string>
   onSelect: (id: string | null) => void
   onSettledChange: (settled: boolean) => void
   onZoomChange: (zoom: number) => void
@@ -191,6 +198,7 @@ function Scene(props: SceneProps) {
     pinnedIds,
     spineIds,
     anchors,
+    elementClasses,
     onSelect,
     onSettledChange,
     onZoomChange,
@@ -367,9 +375,13 @@ function Scene(props: SceneProps) {
     (node: SceneNode) => {
       if (node.id === selectedId) return palette.highlight
       if (selectedId && !highlight.nodeIds.has(node.id)) return palette.dim
+      const elementClass = elementClasses.get(node.id)
+      if (elementClass) {
+        return palette.elementClass[elementClass] ?? palette.fallback
+      }
       return palette.node[node.type] ?? palette.fallback
     },
-    [palette, selectedId, highlight],
+    [palette, selectedId, highlight, elementClasses],
   )
 
   const nodeVal = useCallback(
@@ -391,14 +403,16 @@ function Scene(props: SceneProps) {
   /**
    * The world radius `r3f-forcegraph` draws a node at.
    *
-   * `nodeRelSize` is the area per unit of `nodeVal`, and the library derives the
-   * sphere radius as `cbrt(val * relSize / (4/3 PI))`. The collision force has
-   * to agree with that or nodes either overlap anyway or reserve room they never
-   * use, so the formula is repeated here rather than approximated.
+   * `three-forcegraph` draws each node as `SphereGeometry(cbrt(val) *
+   * nodeRelSize)`, so `nodeRelSize` is the radius at unit value. The formula is
+   * repeated here rather than approximated because `layout().minSurfaceGap` --
+   * how close two node *surfaces* come -- is meaningless if it disagrees with
+   * what is drawn, and the camera fit reserves room for what is drawn.
    */
+  const relSize = is3d ? NODE_REL_SIZE_3D : 4
   const nodeRadius = useCallback(
-    (node: SceneNode) => Math.cbrt((nodeVal(node) * 4) / ((4 / 3) * Math.PI)),
-    [nodeVal],
+    (node: SceneNode) => Math.cbrt(nodeVal(node)) * relSize,
+    [nodeVal, relSize],
   )
 
   /**
@@ -435,10 +449,16 @@ function Scene(props: SceneProps) {
         dimmed ? palette.dim : palette.foreground,
         6,
       )
-      sprite.position.set(0, nodeVal(node) ** (1 / 3) * 4 + 3.5, 0)
+      // Just clear of the sphere. In 3D that radius is a layout-scale number
+      // (see NODE_RADIUS), so a fixed offset would bury the label inside it.
+      sprite.position.set(
+        0,
+        is3d ? nodeRadius(node) + 5 : nodeVal(node) ** (1 / 3) * 4 + 3.5,
+        0,
+      )
       return sprite
     },
-    [showLabels, palette, selectedId, highlight, nodeVal],
+    [showLabels, palette, selectedId, highlight, nodeVal, nodeRadius, is3d],
   )
 
   const linkColor = useCallback(
@@ -447,6 +467,13 @@ function Scene(props: SceneProps) {
       return highlight.edgeKeys.has(link.key) ? palette.highlight : palette.dim
     },
     [palette, selectedId, highlight],
+  )
+
+  const curvatures = useMemo(() => edgeCurvatures(edges), [edges])
+
+  const linkCurvature = useCallback(
+    (link: SceneLink) => (is3d ? (curvatures.get(link.key) ?? 0) : 0),
+    [curvatures, is3d],
   )
 
   const linkWidth = useCallback(
@@ -712,11 +739,21 @@ function Scene(props: SceneProps) {
             return nearestNodeHit(hits)?.id === node.id
           })
           if (!frontmost) continue
-          return {
-            id: node.id,
-            screenX: (projected.x * 0.5 + 0.5) * size.width,
-            screenY: (-projected.y * 0.5 + 0.5) * size.height,
-          }
+          const screenX = (projected.x * 0.5 + 0.5) * size.width
+          const screenY = (-projected.y * 0.5 + 0.5) * size.height
+          // ...and nothing of the app's own chrome is on top of it. The legend
+          // floats over the canvas, so a node that projects underneath it is
+          // frontmost in the scene and still unclickable: a pointer event at
+          // that point goes to the legend. Which node that hits is pure layout
+          // luck, so without this a spec's click silently toggled a node type
+          // instead of selecting anything.
+          const box = domElement.getBoundingClientRect()
+          const onTop = document.elementFromPoint(
+            box.left + screenX,
+            box.top + screenY,
+          )
+          if (onTop !== domElement) continue
+          return { id: node.id, screenX, screenY }
         }
         return null
       },
@@ -827,7 +864,7 @@ function Scene(props: SceneProps) {
     return () => {
       window.__ariadneGraph = undefined
     }
-  }, [data, camera, size, raycaster, scene])
+  }, [data, camera, size, raycaster, scene, domElement])
 
   // The camera is created by the Canvas, so the rig's zoom has to be pushed
   // onto it once on mount -- otherwise the first wheel event zooms from a
@@ -872,7 +909,7 @@ function Scene(props: SceneProps) {
         graphData={data}
         numDimensions={is3d ? 3 : 2}
         nodeId="id"
-        nodeRelSize={4}
+        nodeRelSize={relSize}
         nodeColor={nodeColor}
         nodeVal={nodeVal}
         nodeOpacity={1}
@@ -883,11 +920,14 @@ function Scene(props: SceneProps) {
         linkWidth={linkWidth}
         linkOpacity={0.9}
         linkResolution={is3d ? 8 : 6}
-        // A slight curve in 3D separates edges that would otherwise overlap
-        // exactly when the camera turns side-on. No moving link particles:
-        // they look alive and never stop, which is the one thing this view
-        // may not do.
-        linkCurvature={is3d ? 0.12 : 0}
+        // A curve in 3D separates edges that would otherwise be drawn on top
+        // of one another -- and *only* those (task 0060). A flat 0.12 on every
+        // link bowed a spine whose job is to read as a straight sequence,
+        // while separating nothing: no node pair in the gold graph carries two
+        // edges. See `edgeCurvatures`. No moving link particles either: they
+        // look alive and never stop, which is the one thing this view may not
+        // do.
+        linkCurvature={linkCurvature}
         linkDirectionalArrowLength={is3d ? 4 : 3}
         linkDirectionalArrowRelPos={1}
         linkDirectionalArrowColor={linkColor}

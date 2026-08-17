@@ -5,7 +5,9 @@ import { GraphService } from "@/client"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ELEMENT_CLASS_VARS } from "./colors"
 import { NodeTypeSwatch } from "./legend"
+import type { DecisionDependencies } from "./model"
 
 /**
  * The detail panel: what this node is, every fact it takes part in, and the
@@ -54,12 +56,44 @@ function EvidenceBody({ evidence }: { evidence: Record<string, unknown> }) {
 
 type Props = {
   nodeId: string
+  /** For a `Decision`: what it cannot be made without. Null for anything else. */
+  dependencies: DecisionDependencies | null
   pinned: boolean
   onSelect: (id: string | null) => void
   onTogglePin: (id: string) => void
 }
 
-export function NodeDetail({ nodeId, pinned, onSelect, onTogglePin }: Props) {
+/**
+ * One data dependency, coloured by whether a system, a person, or nothing at
+ * all holds it (docs/process-model.md §6).
+ *
+ * The colour comes from the same `--graph-*` token the 3D scene reads, so the
+ * panel and the picture cannot disagree, and dark mode works for free.
+ */
+function ElementClassBadge({ elementClass }: { elementClass: string }) {
+  return (
+    <span
+      data-testid="element-class"
+      data-element-class={elementClass}
+      className="rounded px-1.5 py-0.5 text-xs font-medium"
+      style={{
+        color: `var(${ELEMENT_CLASS_VARS[elementClass] ?? "--muted-foreground"})`,
+        borderColor: `var(${ELEMENT_CLASS_VARS[elementClass] ?? "--muted-foreground"})`,
+        borderWidth: 1,
+      }}
+    >
+      {elementClass}
+    </span>
+  )
+}
+
+export function NodeDetail({
+  nodeId,
+  dependencies,
+  pinned,
+  onSelect,
+  onTogglePin,
+}: Props) {
   const { data, isPending, isError } = useQuery({
     queryKey: ["graph", "node", nodeId],
     queryFn: () => GraphService.readNode({ nodeId }),
@@ -145,6 +179,34 @@ export function NodeDetail({ nodeId, pinned, onSelect, onTogglePin }: Props) {
               </div>
             ))}
           </dl>
+        </section>
+      )}
+
+      {dependencies && (
+        <section className="border-b p-4 text-sm" data-testid="depends-on">
+          <h3 className="text-muted-foreground mb-2 text-xs tracking-wide uppercase">
+            Depends on ({dependencies.elements.length})
+          </h3>
+          <ul className="grid gap-1">
+            {dependencies.elements.map((element) => (
+              <li key={element.element_id} data-testid="dependency-item">
+                <button
+                  type="button"
+                  className="hover:bg-accent flex w-full items-center gap-2 rounded px-1 py-1 text-left"
+                  onClick={() => onSelect(element.element_id)}
+                >
+                  <ElementClassBadge elementClass={element.element_class} />
+                  <span className="break-words">{element.element_id}</span>
+                </button>
+              </li>
+            ))}
+            {dependencies.elements.length === 0 && (
+              <li className="text-muted-foreground italic">
+                No predicate recorded: this decision reads nothing the graph
+                knows about.
+              </li>
+            )}
+          </ul>
         </section>
       )}
 

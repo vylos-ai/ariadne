@@ -1,16 +1,18 @@
 # Data model
 
 Status: **living document**. Records decisions and their reasoning so they stay
-decisions rather than drift. Last updated 2026-08-05.
+decisions rather than drift. Last updated 2026-08-17.
 
 This is not a specification of code that exists. Some of it describes what is
 built; more of it records what is deliberately *not* built yet, and what would
 have to be true before it should be. Where something is undecided, that is
 stated rather than papered over.
 
-CLAUDE.md holds the product brief and the process-graph schema. This document
-holds the system-level shape around it: what data exists besides the graph,
-where it lives, and how tenancy and identity are expected to work.
+CLAUDE.md holds the product brief. **`docs/process-model.md` holds the
+process-graph schema** — the tree/DAG model adopted 2026-08-17 (tasks 0062,
+0063), and it is authoritative for node types, edge types and predicates. This
+document holds the system-level shape around both: what data exists besides the
+graph, where it lives, and how tenancy and identity are expected to work.
 
 ---
 
@@ -123,12 +125,12 @@ place it should be spelled.) Re-ingesting from source works too.
 
 ### Why every node still carries `:AriadneNode`
 
-Browser colours by label, and because all nine node types share `:AriadneNode`
+Browser colours by label, and because every node type shares `:AriadneNode`
 it draws the whole graph one colour. **Dropping the shared label is the wrong
 fix**, and it is the fix everyone reaches for first:
 
 - `:AriadneNode` is what lets a **single global uniqueness constraint on `id`**
-  be declared. Nine per-label constraints are strictly weaker — they permit two
+  be declared. Per-label constraints are strictly weaker — they permit two
   nodes with the same `id` under different labels, which `InMemoryGraphStore`
   (a dict keyed by `id`) cannot represent. That is a real divergence between
   backends, dressed up as a styling preference.
@@ -244,8 +246,8 @@ later at higher cost.
 Recording this plainly rather than retconning the triggers into having fired:
 **auth is present, not earned.** It pulls SaaS packaging ahead of proving
 extraction quality, which is what the deferral existed to protect. Tasks 0038
-and 0039 — bugs from the first live extraction run — are open while the login
-page works.
+and 0039 — bugs from the first live extraction run — were open while the login
+page worked; both closed on 2026-08-06.
 
 The triggers themselves were not wrong and are still the right list; they are
 now moot rather than met.

@@ -33,7 +33,7 @@ def test_identical_non_empty_labels_still_match():
 def test_node_label_is_empty_when_no_label_key_is_present():
     node = Node(
         id="step-a",
-        type=NodeType.PROCESS_STEP,
+        type=NodeType.STEP,
         properties={"description": "somebody does something"},
     )
     assert _node_label(node) == ""

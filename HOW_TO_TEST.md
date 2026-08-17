@@ -101,7 +101,7 @@ uv run python -c "
 from app.ariadne.graph_store import load_graph, open_store
 store = open_store('$NEO4J_URI')
 store.clear()
-load_graph(store, 'backend/tests/fixtures/returned_order/gold_graph.json')
+load_graph(store, 'backend/tests/fixtures/returned_order/gold_tree.json')
 store.close()
 "
 
@@ -120,10 +120,40 @@ Then look at it in Neo4j Browser (<http://localhost:7474>) and run:
 MATCH (n)-[r]->(m) RETURN n, r, m
 ```
 
-Nodes should carry real schema labels (`:ProcessStep`, `:Role`, `:Evidence`,
-… each alongside `:AriadneNode`) and relationships real edge-type names
-(`triggers`, `owned_by`, `part_of`). One undifferentiated `:Node` blob would
-mean the label mapping is broken — that is what the Browser view is for.
+Nodes should carry real schema labels (`:Step`, `:Decision`, `:DataElement`,
+`:Role`, `:Evidence`, … each alongside `:AriadneNode`) and relationships real
+edge-type names (`then`, `reads`, `performed_by`, `derived_from`). One
+undifferentiated `:Node` blob would mean the label mapping is broken — that is
+what the Browser view is for.
+
+### 2b. Put the gold tree in front of the running app
+
+The graph view reads `GET /api/v1/graph`, which reads whatever the stack's
+`GRAPH_STORE` points at — so an empty store shows "The graph is empty", and
+running the Neo4j conformance suite empties it (it calls `clear()`). The
+one-liner that refills it is the same `load_graph` call as above, and it is
+the fixture the Playwright graph specs expect:
+
+```bash
+docker compose up -d                 # backend on :8000, Neo4j on :7687
+set -a; source .env; set +a          # NEO4J_URI / NEO4J_USER / NEO4J_PASSWORD
+
+uv run python -c "
+from app.ariadne.graph_store import load_graph, open_store
+store = open_store('$NEO4J_URI')
+store.clear()
+load_graph(store, 'backend/tests/fixtures/returned_order/gold_tree.json')
+print(len(store.all_nodes()), 'nodes,', len(store.all_edges()), 'edges')
+"                                    # -> 35 nodes, 60 edges
+
+curl -s localhost:8000/api/v1/graph | head -c 200
+```
+
+Then open <http://localhost:5173/graph> (or the built app on :8000). If the
+API answers 500 with `node carries no Ariadne node-type label`, the backend
+container is running code older than the node type it was handed — rebuild it
+with `docker compose up -d --build backend`, because the compose file syncs
+`./backend` only under `docker compose watch`.
 
 ## 3. Diagram projection
 

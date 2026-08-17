@@ -22,6 +22,10 @@ stay the only route between the domain model and storage:
   may not be maps. It is JSON-encoded into a single ``properties`` string,
   as the retired SQLite store also did. Flattening it into top-level
   properties was rejected: it collides with ``id``/``seq`` and loses nesting.
+* ``Edge.properties`` is encoded the same way and for the same reason -- a
+  ``then`` edge's ``outcome``/``exceptional`` would otherwise be silently
+  dropped on the Neo4j path only, which the conformance suite exists to
+  catch.
 * ``evidence_ids`` is a list of strings, which *is* a legal Neo4j property
   type, so it is stored natively rather than as JSON. Provenance is the thing
   people will query by hand (CLAUDE.md: provenance is first-class), and
@@ -201,9 +205,11 @@ class Neo4jGraphStore:
             f"MATCH (s:{ARIADNE_LABEL} {{id: $source}}), "
             f"(t:{ARIADNE_LABEL} {{id: $target}}) "
             f"CREATE (s)-[:`{edge.type.value}` "
-            f"{{evidence_ids: $evidence_ids, {_SEQ}: $seq}}]->(t)",
+            f"{{properties: $properties, evidence_ids: $evidence_ids, "
+            f"{_SEQ}: $seq}}]->(t)",
             source=edge.source,
             target=edge.target,
+            properties=json.dumps(edge.properties),
             evidence_ids=edge.evidence_ids,
             seq=next(self._edge_seq),
         )
@@ -270,7 +276,7 @@ _NODE_RETURN = (
 
 _EDGE_RETURN = (
     "RETURN type(r) AS type, s.id AS source, t.id AS target, "
-    "r.evidence_ids AS evidence_ids"
+    "r.properties AS properties, r.evidence_ids AS evidence_ids"
 )
 
 
@@ -303,6 +309,7 @@ def _edge_from_record(record) -> Edge:
             "type": record["type"],
             "source": record["source"],
             "target": record["target"],
+            "properties": json.loads(record["properties"]),
             "evidence_ids": list(record["evidence_ids"]),
         }
     )

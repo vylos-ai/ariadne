@@ -229,17 +229,23 @@ def resolve(
     for node in merged_nodes:
         resolved.add_node(node)
 
-    merged_edges: dict[tuple[EdgeType, str, str], list[str]] = {}
+    # Edge properties are merged key-wise, first non-empty value winning, the
+    # same rule node properties use. Dropping them would lose a ``then``
+    # edge's branch outcome, which is the only thing distinguishing two
+    # branches out of one Decision.
+    merged_edges: dict[tuple[EdgeType, str, str], tuple[dict, list[str]]] = {}
     for edge in store.all_edges():
         new_source = id_map.get(edge.source, edge.source)
         new_target = id_map.get(edge.target, edge.target)
         new_evidence = [id_map.get(eid, eid) for eid in edge.evidence_ids]
         key = (edge.type, new_source, new_target)
-        merged_edges[key] = _dedupe_preserve_order(
-            merged_edges.get(key, []) + new_evidence
+        properties, evidence_ids = merged_edges.get(key, ({}, []))
+        merged_edges[key] = (
+            {**edge.properties, **properties},
+            _dedupe_preserve_order(evidence_ids + new_evidence),
         )
 
-    for (edge_type, source, target), evidence_ids in sorted(
+    for (edge_type, source, target), (properties, evidence_ids) in sorted(
         merged_edges.items(),
         key=lambda item: (item[0][0].value, item[0][1], item[0][2]),
     ):
@@ -248,6 +254,7 @@ def resolve(
                 type=edge_type,
                 source=source,
                 target=target,
+                properties=properties,
                 evidence_ids=evidence_ids,
             )
         )

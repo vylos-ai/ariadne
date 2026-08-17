@@ -6,13 +6,14 @@ from datetime import date
 from pathlib import Path
 
 from app.ariadne.eval import evaluate_paths, format_report
-from app.ariadne.export import to_mermaid
+from app.ariadne.export import to_mermaid, to_sequence
 from app.ariadne.extraction import ExtractionProvider, PydanticAIExtractionProvider
 from app.ariadne.graph_store import dump_graph, open_store
 from app.ariadne.llm import configure_observability
 from app.ariadne.mcp_server import build_server
 from app.ariadne.pipeline import run_extraction_pipeline
 from app.ariadne.query import describe, find_nodes, path, walk, what_happens
+from app.ariadne.readiness import readiness
 from app.ariadne.resolution import PydanticAIAdjudicator, resolve
 from app.ariadne.schema import EdgeType
 from app.ariadne.validation import validate
@@ -22,16 +23,16 @@ SUBCOMMANDS = (
     "extract",
     "eval",
     "validate",
+    "gaps",
     "resolve",
     "query",
     "export",
     "mcp",
 )
 QUERY_KINDS = ("find", "describe", "walk", "path", "what-happens")
-
-# Exporters keyed by --format value. Mermaid is the only projection for now
-# (BPMN-XML stays out of scope until someone asks for it -- see task 0017).
-_EXPORTERS = {"mermaid": to_mermaid}
+#: Projections `ariadne export --format` accepts. BPMN-XML stays out of scope
+#: until someone asks for it (task 0017).
+_FORMATS = ("mermaid", "sequence")
 
 
 def _default_provider() -> ExtractionProvider:
@@ -100,6 +101,30 @@ def _validate(args: argparse.Namespace) -> int:
     for violation in violations:
         print(f"  {violation}")
     return 1
+
+
+def _format_element(element) -> str:
+    termini = ", ".join(element.systems + element.roles) or "nothing"
+    return f"{element.element_class:<13} {element.element_id}  rests on {termini}"
+
+
+def _gaps(args: argparse.Namespace) -> int:
+    """Report automation readiness. Findings, not violations, so always exit 0."""
+    report = readiness(open_store(args.graph))
+
+    print(
+        f"ariadne gaps: {len(report.decisions)} decision(s), "
+        f"{len(report.gaps)} data gap(s)"
+    )
+    for decision in report.decisions:
+        print(f"  [{decision.verdict}] {decision.decision_id}")
+        for element in decision.elements:
+            print(f"    {_format_element(element)}")
+    if report.gaps:
+        print("  data gaps (every element that is not system-backed):")
+        for element in report.gaps:
+            print(f"    {_format_element(element)}")
+    return 0
 
 
 def _resolve(args: argparse.Namespace) -> int:
@@ -178,17 +203,36 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _export(args: argparse.Namespace) -> int:
-    exporter = _EXPORTERS.get(args.format)
-    if exporter is None:
+    """Render a projection of the graph to stdout.
+
+    Two formats, because the model has two layers: ``mermaid`` draws the
+    control-flow tree, ``sequence`` draws one ``Step``'s data I/O across the
+    roles and systems it touches (``docs/process-model.md`` §1).
+    """
+    if args.format not in _FORMATS:
         print(
             f"ariadne export: unknown format {args.format!r} "
-            f"(choose from {', '.join(sorted(_EXPORTERS))})",
+            f"(choose from {', '.join(sorted(_FORMATS))})",
+            file=sys.stderr,
+        )
+        return 1
+    if args.format == "sequence" and not args.step:
+        print(
+            "ariadne export: --format sequence needs --step STEP_ID: a "
+            "sequence diagram is one step's I/O, not the whole graph",
             file=sys.stderr,
         )
         return 1
 
     store = open_store(args.graph)
-    print(exporter(store))
+    if args.format == "sequence":
+        try:
+            print(to_sequence(store, args.step))
+        except KeyError as error:
+            print(f"ariadne export: {error.args[0]}", file=sys.stderr)
+            return 1
+        return 0
+    print(to_mermaid(store))
     return 0
 
 
@@ -244,6 +288,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     validate_parser.set_defaults(func=_validate)
 
+    gaps_parser = subparsers.add_parser(
+        "gaps",
+        help="Compute automation readiness and data gaps from graph structure",
+    )
+    gaps_parser.add_argument(
+        "graph", help="A graph store: a .json file or a bolt:// URI"
+    )
+    gaps_parser.set_defaults(func=_gaps)
+
     resolve_parser = subparsers.add_parser(
         "resolve", help="Resolve duplicate/near-duplicate entities in a graph"
     )
@@ -277,7 +330,7 @@ def _build_parser() -> argparse.ArgumentParser:
     query_parser.set_defaults(func=_query)
 
     export_parser = subparsers.add_parser(
-        "export", help="Render a projection (e.g. mermaid) from a graph.json"
+        "export", help="Render a projection (mermaid tree, or a step's sequence)"
     )
     export_parser.add_argument(
         "graph", help="A graph store: a .json file or a bolt:// URI"
@@ -285,7 +338,10 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument(
         "--format",
         default="mermaid",
-        help="Projection format to render (default: mermaid)",
+        help=f"Projection to render (default: mermaid; one of {', '.join(_FORMATS)})",
+    )
+    export_parser.add_argument(
+        "--step", help="The Step to sequence, for --format sequence"
     )
     export_parser.set_defaults(func=_export)
 

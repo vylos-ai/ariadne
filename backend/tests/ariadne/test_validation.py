@@ -1,11 +1,17 @@
-"""Tests for the provenance validator: the trust-boundary gate described in
-CLAUDE.md -- every edge and every non-trivial node property must trace back
-to an ``Evidence`` node that actually exists in the graph.
+"""Tests for the validator: the trust boundary plus the tree/DAG invariants.
 
-``Edge.__post_init__`` already rejects a non-exempt edge with *no* evidence
-ids at construction time, so these tests focus on what construction can't
-catch: evidence references that don't resolve to any node, and evidence
-references that resolve to a node that isn't an ``Evidence`` node.
+``validate`` **reports, never raises** (task 0038): a partial graph is a
+normal intermediate state, and an extraction run that produced half a tree
+must still be inspectable. Two families of rule live here:
+
+* provenance -- evidence references that resolve to a real ``Evidence`` node,
+  and non-``Evidence`` nodes carrying a resolvable label;
+* structure -- the control-flow tree really is a tree, the data DAG really is
+  acyclic, and every ``Decision`` predicate names data elements that exist.
+
+The structural rules are not decoration. Reingold-Tilford is exact only on a
+strict tree, so "exactly one parent, no cycles" is enforced rather than hoped
+for (``docs/process-model.md`` §1).
 """
 
 from pathlib import Path
@@ -15,191 +21,94 @@ from app.ariadne.schema import Edge, EdgeType, Node, NodeType
 from app.ariadne.validation import validate
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 
 
-def _load_gold_store() -> InMemoryGraphStore:
+def _evidence(node_id: str = "evidence-a") -> Node:
+    return Node(id=node_id, type=NodeType.EVIDENCE, properties={"source": "x.txt"})
+
+
+def _node(node_id: str, node_type: NodeType, **properties) -> Node:
+    return Node(
+        id=node_id,
+        type=node_type,
+        properties={"name": node_id, **properties},
+        evidence_ids=["evidence-a"],
+    )
+
+
+def _edge(edge_type: EdgeType, source: str, target: str) -> Edge:
+    return Edge(
+        type=edge_type, source=source, target=target, evidence_ids=["evidence-a"]
+    )
+
+
+def _kinds(store: InMemoryGraphStore) -> list[str]:
+    return [violation.kind for violation in validate(store)]
+
+
+def _eq(element_id: str) -> dict:
+    return {"op": "eq", "left": {"element": element_id}, "right": {"const": True}}
+
+
+def _tree_store() -> InMemoryGraphStore:
+    """Process -> step-a -> step-b. The smallest well-formed tree."""
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    store.add_node(_evidence())
+    store.add_node(_node("process-p", NodeType.PROCESS))
+    store.add_node(_node("step-a", NodeType.STEP))
+    store.add_node(_node("step-b", NodeType.STEP))
+    store.add_edge(_edge(EdgeType.THEN, "process-p", "step-a"))
+    store.add_edge(_edge(EdgeType.THEN, "step-a", "step-b"))
     return store
 
 
-def _named_step(node_id: str, evidence_ids: list[str] | None = None) -> Node:
-    """A ProcessStep with a label -- validate reports label-less non-Evidence
-    nodes (0038), so fixtures that aren't testing that rule carry a name."""
-    return Node(
-        id=node_id,
-        type=NodeType.PROCESS_STEP,
-        properties={"name": node_id},
-        evidence_ids=evidence_ids or [],
-    )
+# -- the gold standard ------------------------------------------------------
 
 
-def test_gold_graph_has_zero_violations():
-    store = _load_gold_store()
+def test_gold_tree_has_zero_violations():
+    """The hand-built gold standard is what "correct" means (task 0062).
+
+    If this fails, the invariant is wrong, not the fixture.
+    """
+    store = InMemoryGraphStore()
+    load_graph(store, GOLD_TREE_PATH)
+
     assert validate(store) == []
 
 
+def test_a_well_formed_tree_has_zero_violations():
+    assert validate(_tree_store()) == []
+
+
+# -- provenance -------------------------------------------------------------
+
+
 def test_dangling_node_evidence_reference_is_reported():
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(
-            id="step-a",
-            type=NodeType.PROCESS_STEP,
-            properties={"name": "Do the thing"},
-            evidence_ids=["evidence-does-not-exist"],
-        )
-    )
+    store = _tree_store()
+    store.get_node("step-a").evidence_ids = ["evidence-does-not-exist"]
 
     violations = validate(store)
 
     assert len(violations) == 1
+    assert violations[0].kind == "dangling_evidence"
     assert violations[0].subject == "step-a"
     assert "evidence-does-not-exist" in violations[0].message
 
 
-def test_dangling_edge_evidence_reference_is_reported():
-    store = InMemoryGraphStore()
-    store.add_node(_named_step("step-a"))
-    store.add_node(_named_step("step-b"))
-    store.add_edge(
-        Edge(
-            type=EdgeType.TRIGGERS,
-            source="step-a",
-            target="step-b",
-            evidence_ids=["evidence-does-not-exist"],
-        )
-    )
-
-    violations = validate(store)
-
-    assert len(violations) == 1
-    assert "step-a" in violations[0].subject
-    assert "step-b" in violations[0].subject
-    assert "evidence-does-not-exist" in violations[0].message
-
-
 def test_evidence_reference_pointing_at_non_evidence_node_is_reported():
-    store = InMemoryGraphStore()
-    store.add_node(_named_step("step-a"))
-    store.add_node(_named_step("step-b"))
-    store.add_edge(
-        Edge(
-            type=EdgeType.TRIGGERS,
-            source="step-a",
-            target="step-b",
-            # step-b exists, but isn't an Evidence node.
-            evidence_ids=["step-b"],
-        )
-    )
+    store = _tree_store()
+    store.all_edges()[0].evidence_ids = ["step-b"]  # exists, but isn't Evidence
 
     violations = validate(store)
 
     assert len(violations) == 1
-    assert "step-b" in violations[0].message
+    assert violations[0].kind == "evidence_wrong_type"
     assert "not an Evidence node" in violations[0].message
 
 
-def _store_with_process_and_evidence() -> InMemoryGraphStore:
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(id="evidence-a", type=NodeType.EVIDENCE, properties={"source": "x.txt"})
-    )
-    store.add_node(
-        Node(
-            id="process-returns",
-            type=NodeType.PROCESS,
-            properties={"name": "Handling a returned order"},
-            evidence_ids=["evidence-a"],
-        )
-    )
-    return store
-
-
-def _add_part_of(store: InMemoryGraphStore, source: str, target: str) -> None:
-    store.add_edge(
-        Edge(
-            type=EdgeType.PART_OF,
-            source=source,
-            target=target,
-            evidence_ids=["evidence-a"],
-        )
-    )
-
-
-def test_part_of_from_process_step_to_process_is_not_a_violation():
-    store = _store_with_process_and_evidence()
-    for node_type in (NodeType.PROCESS_STEP, NodeType.DECISION, NodeType.EXCEPTION):
-        node_id = f"node-{node_type.value}"
-        store.add_node(
-            Node(
-                id=node_id,
-                type=node_type,
-                properties={"name": node_id},
-                evidence_ids=["evidence-a"],
-            )
-        )
-        _add_part_of(store, node_id, "process-returns")
-
-    assert validate(store) == []
-
-
-def test_part_of_from_a_disallowed_node_type_is_reported():
-    # Role/System/DataObject/Policy stay deliberately shared and unscoped.
-    store = _store_with_process_and_evidence()
-    store.add_node(
-        Node(
-            id="system-erp",
-            type=NodeType.SYSTEM,
-            properties={"name": "ERP"},
-            evidence_ids=["evidence-a"],
-        )
-    )
-    _add_part_of(store, "system-erp", "process-returns")
-
-    violations = validate(store)
-
-    assert len(violations) == 1
-    assert violations[0].kind == "part_of_bad_source"
-    assert "System" in violations[0].message
-
-
-def test_part_of_pointing_at_a_non_process_node_is_reported():
-    store = _store_with_process_and_evidence()
-    store.add_node(_named_step("step-a", evidence_ids=["evidence-a"]))
-    store.add_node(_named_step("step-b", evidence_ids=["evidence-a"]))
-    _add_part_of(store, "step-a", "step-b")
-
-    violations = validate(store)
-
-    assert len(violations) == 1
-    assert violations[0].kind == "part_of_bad_target"
-    assert "ProcessStep" in violations[0].message
-
-
-def test_a_step_may_belong_to_more_than_one_process():
-    store = _store_with_process_and_evidence()
-    store.add_node(
-        Node(
-            id="process-refunds",
-            type=NodeType.PROCESS,
-            properties={"name": "Issuing a refund"},
-            evidence_ids=["evidence-a"],
-        )
-    )
-    store.add_node(_named_step("step-a", evidence_ids=["evidence-a"]))
-    _add_part_of(store, "step-a", "process-returns")
-    _add_part_of(store, "step-a", "process-refunds")
-
-    assert validate(store) == []
-
-
 def test_evidenced_by_edge_with_no_evidence_ids_is_not_a_violation():
-    store = InMemoryGraphStore()
-    store.add_node(_named_step("step-a"))
-    store.add_node(
-        Node(id="evidence-a", type=NodeType.EVIDENCE, properties={"source": "x.txt"})
-    )
+    store = _tree_store()
     store.add_edge(
         Edge(type=EdgeType.EVIDENCED_BY, source="step-a", target="evidence-a")
     )
@@ -208,38 +117,202 @@ def test_evidenced_by_edge_with_no_evidence_ids_is_not_a_violation():
 
 
 def test_non_evidence_node_without_a_resolvable_label_is_reported():
-    # Task 0038: such a node cannot be named in the vault, the UI or a query
-    # result. It is reported, never raised -- a partially labelled graph is a
-    # normal intermediate state (task 0036).
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(
-            id="step-a",
-            type=NodeType.PROCESS_STEP,
-            properties={"description": "somebody does something"},
-        )
-    )
+    store = _tree_store()
+    store.get_node("step-b").properties = {"description": "somebody does something"}
 
     violations = validate(store)
 
-    assert len(violations) == 1
-    assert violations[0].kind == "missing_label"
-    assert violations[0].subject == "step-a"
-
-
-def test_node_with_a_label_is_not_reported_as_missing_one():
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(id="step-a", type=NodeType.PROCESS_STEP, properties={"name": "Open RMA"})
-    )
-
-    assert validate(store) == []
+    assert [v.kind for v in violations] == ["missing_label"]
+    assert violations[0].subject == "step-b"
 
 
 def test_evidence_node_labelled_only_by_source_is_not_reported():
     store = InMemoryGraphStore()
     store.add_node(
-        Node(id="ev-1", type=NodeType.EVIDENCE, properties={"source": "doc.txt"})
+        Node(id="ev-1", type=NodeType.EVIDENCE, properties={"source": "d.txt"})
     )
 
     assert validate(store) == []
+
+
+# -- the tree: exactly one parent, no cycles --------------------------------
+
+
+def test_tree_node_with_no_incoming_then_edge_is_reported():
+    store = _tree_store()
+    store.add_node(_node("step-orphan", NodeType.STEP))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["tree_parent"]
+    assert violations[0].subject == "step-orphan"
+    assert "0" in violations[0].message
+
+
+def test_tree_node_with_two_incoming_then_edges_is_reported():
+    store = _tree_store()
+    store.add_node(_node("step-c", NodeType.STEP))
+    store.add_edge(_edge(EdgeType.THEN, "step-a", "step-c"))
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "step-c"))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["tree_parent"]
+    assert violations[0].subject == "step-c"
+    assert "2" in violations[0].message
+
+
+def test_process_with_an_incoming_then_edge_is_reported():
+    # The Process is the tree root: nothing precedes it.
+    store = _tree_store()
+    store.add_node(_node("process-q", NodeType.PROCESS))
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "process-q"))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["tree_parent"]
+    assert violations[0].subject == "process-q"
+
+
+def test_decision_is_a_tree_node_and_needs_exactly_one_parent():
+    store = _tree_store()
+    store.add_node(_node("decision-d", NodeType.DECISION, predicate=_eq("data-x")))
+    store.add_node(_node("data-x", NodeType.DATA_ELEMENT))
+
+    assert _kinds(store) == ["tree_parent"]
+
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "decision-d"))
+
+    assert validate(store) == []
+
+
+def test_then_edge_touching_a_non_tree_node_is_reported():
+    store = _tree_store()
+    store.add_node(_node("role-r", NodeType.ROLE))
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "role-r"))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["then_bad_endpoint"]
+    assert "Role" in violations[0].message
+
+
+def test_cycle_in_then_is_reported():
+    store = _tree_store()
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "step-a"))
+
+    kinds = _kinds(store)
+
+    assert "then_cycle" in kinds
+
+
+# -- the DAG: derived_from and sourced_from ---------------------------------
+
+
+def _dag_store() -> InMemoryGraphStore:
+    store = _tree_store()
+    store.add_node(_node("data-x", NodeType.DATA_ELEMENT))
+    store.add_node(_node("data-y", NodeType.DATA_ELEMENT))
+    store.add_edge(_edge(EdgeType.DERIVED_FROM, "data-x", "data-y"))
+    return store
+
+
+def test_a_well_formed_dag_has_zero_violations():
+    assert validate(_dag_store()) == []
+
+
+def test_derived_from_touching_a_non_data_element_is_reported():
+    store = _dag_store()
+    store.add_edge(_edge(EdgeType.DERIVED_FROM, "data-x", "step-a"))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["derived_from_bad_endpoint"]
+    assert "Step" in violations[0].message
+
+
+def test_cycle_in_derived_from_is_reported():
+    store = _dag_store()
+    store.add_edge(_edge(EdgeType.DERIVED_FROM, "data-y", "data-x"))
+
+    kinds = _kinds(store)
+
+    assert "derived_from_cycle" in kinds
+
+
+def test_multi_parent_derived_from_is_not_a_violation():
+    # Multi-parent is the whole point of the DAG layer -- it must not be
+    # mistaken for the tree's one-parent rule.
+    store = _dag_store()
+    store.add_node(_node("data-z", NodeType.DATA_ELEMENT))
+    store.add_edge(_edge(EdgeType.DERIVED_FROM, "data-x", "data-z"))
+
+    assert validate(store) == []
+
+
+def test_sourced_from_pointing_at_a_role_or_a_system_is_not_a_violation():
+    store = _dag_store()
+    store.add_node(_node("role-r", NodeType.ROLE))
+    store.add_node(_node("system-s", NodeType.SYSTEM))
+    store.add_edge(_edge(EdgeType.SOURCED_FROM, "data-x", "role-r"))
+    store.add_edge(_edge(EdgeType.SOURCED_FROM, "data-y", "system-s"))
+
+    assert validate(store) == []
+
+
+def test_sourced_from_pointing_at_anything_else_is_reported():
+    # A derivation chain terminates at a Role or a System -- that terminus is
+    # what the automation-readiness computation reads.
+    store = _dag_store()
+    store.add_edge(_edge(EdgeType.SOURCED_FROM, "data-x", "step-a"))
+
+    violations = validate(store)
+
+    assert [v.kind for v in violations] == ["sourced_from_bad_target"]
+    assert "Step" in violations[0].message
+
+
+# -- decision predicates: the one link between the two layers ---------------
+
+
+def _decision_store(predicate=None) -> InMemoryGraphStore:
+    store = _tree_store()
+    properties = {} if predicate is None else {"predicate": predicate}
+    store.add_node(_node("decision-d", NodeType.DECISION, **properties))
+    store.add_edge(_edge(EdgeType.THEN, "step-b", "decision-d"))
+    store.add_node(_node("data-x", NodeType.DATA_ELEMENT))
+    return store
+
+
+def test_decision_with_a_predicate_naming_real_data_elements_is_not_a_violation():
+    assert validate(_decision_store(_eq("data-x"))) == []
+
+
+def test_decision_with_no_predicate_is_reported():
+    violations = validate(_decision_store())
+
+    assert [v.kind for v in violations] == ["decision_predicate"]
+    assert violations[0].subject == "decision-d"
+
+
+def test_decision_predicate_naming_an_unknown_id_is_reported():
+    violations = validate(_decision_store(_eq("data-does-not-exist")))
+
+    assert [v.kind for v in violations] == ["decision_predicate"]
+    assert "data-does-not-exist" in violations[0].message
+
+
+def test_decision_predicate_naming_a_non_data_element_is_reported():
+    violations = validate(_decision_store(_eq("step-a")))
+
+    assert [v.kind for v in violations] == ["decision_predicate"]
+    assert "Step" in violations[0].message
+
+
+def test_every_leaf_of_a_nested_predicate_is_checked():
+    predicate = {"op": "and", "args": [_eq("data-x"), _eq("data-nope")]}
+
+    violations = validate(_decision_store(predicate))
+
+    assert [v.kind for v in violations] == ["decision_predicate"]
+    assert "data-nope" in violations[0].message

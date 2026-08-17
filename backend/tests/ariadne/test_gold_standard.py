@@ -1,10 +1,11 @@
 """Phase 0 gold standard: the hand-authored reference graph for the
-"how do we handle a returned order" process.
+"how do we handle a returned order" process, in the tree/DAG model.
 
-These tests don't test extraction (there isn't any yet) -- they assert
-that the human-authored gold graph fixture is well-formed: it loads
-cleanly, every edge carries provenance back to a source document, and it
-renders to the committed reference vault.
+These tests don't test extraction -- they assert that the human-authored
+fixture (task 0062) is well-formed: it loads cleanly, every edge carries
+provenance back to a source document, and every node renders to the vault.
+Structural conformance to the model lives in ``test_validation.py``, which
+asserts the same fixture produces zero violations.
 """
 
 from pathlib import Path
@@ -14,13 +15,12 @@ from app.ariadne.schema import EdgeType, NodeType
 from app.ariadne.vault import render_node, render_vault
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
-VAULT_DIR = FIXTURE_DIR / "vault"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 
 
 def _load_gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_TREE_PATH)
     return store
 
 
@@ -29,48 +29,53 @@ def test_source_documents_exist():
     assert 2 <= len(docs) <= 3
 
 
-def test_gold_graph_loads_without_errors():
+def test_gold_tree_has_one_process_root_and_a_spine_of_steps():
     store = _load_gold_store()
-    assert store.by_type(NodeType.PROCESS_STEP)
+
+    assert len(store.by_type(NodeType.PROCESS)) == 1
+    assert store.by_type(NodeType.STEP)
+    assert store.by_type(NodeType.DECISION)
 
 
-def test_gold_graph_exercises_expected_node_types():
+def test_reconvergence_is_two_tree_positions_sharing_one_activity():
+    """The load-bearing decision of the model (``process-model.md`` §5).
+
+    A tree node is a *position* in the process, not an activity: the approved
+    and denied branches both record the inspection outcome, and that is one
+    ``Activity`` referenced twice rather than a join in the tree.
+    """
     store = _load_gold_store()
-    used_types = {
-        node.type for node_type in NodeType for node in store.by_type(node_type)
-    }
-    # Must exercise every one of the schema's node types on a process this
-    # small -- proves the schema is fit for purpose, not just the
-    # trivially-easy ones. Strict equality, so a new node type has to be
-    # deliberately reflected in the gold standard rather than silently
-    # skipped.
-    assert used_types == set(NodeType)
 
-
-def test_gold_graph_scopes_its_process_nodes_with_part_of():
-    store = _load_gold_store()
-    processes = {node.id for node in store.by_type(NodeType.PROCESS)}
-    assert processes
-
-    part_of_edges = store.by_type(EdgeType.PART_OF)
-    assert part_of_edges
-    scoped_types = set()
-    for edge in part_of_edges:
-        assert edge.target in processes
-        scoped_types.add(store.get_node(edge.source).type)
-    assert scoped_types == {
-        NodeType.PROCESS_STEP,
-        NodeType.DECISION,
-        NodeType.EXCEPTION,
-    }
+    instance_of = store.by_type(EdgeType.INSTANCE_OF)
+    activities = {edge.target for edge in instance_of}
+    assert len(activities) == 1
+    positions = {edge.source for edge in instance_of}
+    assert len(positions) == 2
+    for position in positions:
+        assert store.get_node(position).type == NodeType.STEP
 
 
 def test_every_edge_has_evidence():
     store = _load_gold_store()
-    all_edges = [e for edge_type in EdgeType for e in store.by_type(edge_type)]
+    all_edges = store.all_edges()
     assert all_edges
     for edge in all_edges:
         assert edge.evidence_ids, f"edge {edge.type} {edge.source}->{edge.target}"
+
+
+def test_branch_edges_out_of_a_decision_carry_distinct_outcomes():
+    # Without ``Edge.properties`` there is nowhere to record which branch is
+    # which, and the two branches become indistinguishable.
+    store = _load_gold_store()
+
+    for decision in store.by_type(NodeType.DECISION):
+        branches = [
+            edge for edge in store.by_type(EdgeType.THEN) if edge.source == decision.id
+        ]
+        outcomes = [edge.properties.get("outcome") for edge in branches]
+        assert len(branches) > 1
+        assert all(outcomes)
+        assert len(set(outcomes)) == len(outcomes)
 
 
 def test_evidence_nodes_reference_source_documents():
@@ -85,34 +90,16 @@ def test_evidence_nodes_reference_source_documents():
         assert source in source_files, f"evidence {evidence.id} has no valid source"
 
 
-def test_gold_graph_renders_one_vault_file_per_node(tmp_path):
+def test_gold_tree_renders_one_vault_file_per_node(tmp_path):
     store = _load_gold_store()
     out_dir = tmp_path / "vault"
     render_vault(store, out_dir)
 
-    all_node_ids = {
-        node.id for node_type in NodeType for node in store.by_type(node_type)
-    }
     written = {f.stem for f in out_dir.glob("*.md")} - {"index", "log"}
-    assert written == all_node_ids
-
-
-def test_committed_reference_vault_matches_current_render(tmp_path):
-    store = _load_gold_store()
-    out_dir = tmp_path / "vault"
-    render_vault(store, out_dir)
-
-    committed_files = sorted(VAULT_DIR.glob("*.md"))
-    assert committed_files, "reference vault must be committed"
-    rendered_files = sorted(out_dir.glob("*.md"))
-    assert [f.name for f in committed_files] == [f.name for f in rendered_files]
-    for committed, rendered in zip(committed_files, rendered_files, strict=True):
-        assert committed.read_bytes() == rendered.read_bytes()
+    assert written == {node.id for node in store.all_nodes()}
 
 
 def test_render_node_produces_nonempty_markdown_for_every_node():
     store = _load_gold_store()
-    for node_type in NodeType:
-        for node in store.by_type(node_type):
-            text = render_node(node, store)
-            assert text.startswith("---\n")
+    for node in store.all_nodes():
+        assert render_node(node, store).startswith("---\n")

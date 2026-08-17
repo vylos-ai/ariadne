@@ -111,7 +111,9 @@ def dump_graph(store: GraphStore, path: str | Path) -> None:
         "nodes": [node_to_dict(node) for node in store.all_nodes()],
         "edges": [edge_to_dict(edge) for edge in store.all_edges()],
     }
-    Path(path).write_text(json.dumps(data, indent=2))
+    # Trailing newline: the gold standard is a committed file that has to diff
+    # cleanly in git, and a dump has to reproduce it byte for byte.
+    Path(path).write_text(json.dumps(data, indent=2) + "\n")
 
 
 def load_graph(store: GraphStore, path: str | Path) -> None:

@@ -1,15 +1,18 @@
 import { nodeTypeVar } from "./colors"
 
-/** Schema order (app/ariadne/schema.py), not alphabetical: it reads as a story. */
+/**
+ * Schema order (app/ariadne/schema.py), not alphabetical: it reads as a story.
+ * Tree layer, then DAG layer, then provenance -- the model's own layering
+ * (docs/process-model.md §1).
+ */
 export const NODE_TYPE_ORDER = [
   "Process",
-  "ProcessStep",
+  "Step",
   "Decision",
+  "DataElement",
+  "Activity",
   "Role",
   "System",
-  "DataObject",
-  "Exception",
-  "Policy",
   "Evidence",
 ]
 

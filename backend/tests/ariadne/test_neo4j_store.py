@@ -48,7 +48,7 @@ def _records(driver, query, **params):
 def _seed(store):
     step = Node(
         id="step-1",
-        type=NodeType.PROCESS_STEP,
+        type=NodeType.STEP,
         properties={"name": "Inspect item", "sla": {"hours": 24}},
         evidence_ids=["evidence-1"],
     )
@@ -56,7 +56,7 @@ def _seed(store):
     store.add_node(step)
     store.add_node(role)
     edge = Edge(
-        type=EdgeType.OWNED_BY,
+        type=EdgeType.PERFORMED_BY,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
@@ -74,7 +74,7 @@ def test_node_types_are_neo4j_labels(store, driver):
     )
     labels = {record["id"]: set(record["labels"]) for record in records}
 
-    assert labels["step-1"] == {ARIADNE_LABEL, "ProcessStep"}
+    assert labels["step-1"] == {ARIADNE_LABEL, "Step"}
     assert labels["role-1"] == {ARIADNE_LABEL, "Role"}
 
 
@@ -83,7 +83,7 @@ def test_edge_types_are_neo4j_relationship_types(store, driver):
 
     records = _records(driver, "MATCH ()-[r]->() RETURN type(r) AS type")
 
-    assert [record["type"] for record in records] == ["owned_by"]
+    assert [record["type"] for record in records] == ["performed_by"]
 
 
 def test_node_properties_are_json_encoded_into_one_property(store, driver):
@@ -117,7 +117,7 @@ def test_cypher_can_find_a_node_by_its_human_readable_name(store, driver):
 
     found = _records(
         driver,
-        "MATCH (n:ProcessStep) WHERE n.name = 'Inspect item' RETURN n.id AS id",
+        "MATCH (n:Step) WHERE n.name = 'Inspect item' RETURN n.id AS id",
     )
     contains = _records(
         driver,
@@ -259,7 +259,7 @@ def test_an_index_supports_by_type_for_every_node_type(store, driver):
 def test_add_node_upsert_replaces_a_changed_type_label(store, driver):
     """An upsert that changes a node's type must not leave the old label
     behind -- a node carrying two schema labels is unreadable."""
-    store.add_node(Node(id="n-1", type=NodeType.PROCESS_STEP, properties={"n": "x"}))
+    store.add_node(Node(id="n-1", type=NodeType.STEP, properties={"n": "x"}))
     store.add_node(Node(id="n-1", type=NodeType.DECISION, properties={"n": "x"}))
 
     record = _records(

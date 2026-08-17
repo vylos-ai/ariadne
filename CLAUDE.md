@@ -120,29 +120,42 @@ decoupled, and that property is worth protecting. The graph API router
 (`backend/app/api/routes/graph.py`) takes an already-open `GraphStore` and
 never learns which backend it got.
 
-### Node types (initial schema)
+### The schema: a process tree over a data DAG
 
-- `Process` — a named business process; the container its steps belong to
-- `ProcessStep` — an activity/task in a process
-- `Decision` — a branch point with conditions
-- `Role` — a person, team, or job function
-- `System` — a tool/software involved (SAP, Excel, Outlook, Slack, etc.)
-- `DataObject` — an artifact created/consumed (invoice, PO, contract)
-- `Exception` — a known deviation/edge case from the "happy path"
-- `Policy` — a rule or constraint governing a decision
-- `Evidence` — a provenance node: source document, email thread, transcript
-  excerpt, ERP record, interview quote
+**`docs/process-model.md` is authoritative for the schema. This section is a
+summary — when the two disagree, that document wins.** The type lists used to be
+spelled out here in full, drifted from the code the moment the model changed, and
+are deliberately not duplicated again.
 
-### Edge types (initial schema)
+Re-modelled 2026-08-17 (tasks 0062, 0063). The previous flat schema — 9 node
+types, 10 edge types, everything connectable to everything — produced a hairball,
+and the long grind to make it legible (tasks 0054–0060) ended by inventing a
+tree/DAG split in the *presentation* layer just to draw it. That split is now the
+model:
 
-`triggers`, `requires`, `produces`, `owned_by`, `escalates_to`,
-`depends_on`, `contradicts`, `supersedes`, `part_of`, `evidenced_by`
+- **Tree layer** — `Process`, `Step`, `Decision`. Control flow. A strict tree:
+  exactly one parent, no cycles. Enforced, because the layout depends on it.
+- **DAG layer** — `DataElement`, `Activity`, `Role`, `System`. Data and
+  resources, shared across processes. Multi-parent is the whole point.
+- **Provenance** — `Evidence`. Unchanged, still first-class.
 
-`part_of` scopes a `ProcessStep`/`Decision`/`Exception` to a `Process`, and
-carries evidence like any other claim. `Role`, `System`, `DataObject` and
-`Policy` are deliberately never `part_of` anything — they are shared across
-processes, and that cross-process reach is the structure the graph exists to
-expose. A node may be `part_of` more than one `Process`.
+Edges: `then`, `instance_of`, `reads`, `writes`, `performed_by`, `uses`,
+`derived_from`, `sourced_from`, `evidenced_by`.
+
+Three consequences worth carrying into any session:
+
+- **`part_of` is gone.** Tree ancestry replaces it structurally — a step's
+  process is its tree root. It was a quarter of the old gold standard's edges.
+- **A tree node is a *position*, not an activity.** Branches that reconverge
+  duplicate the position and share one `Activity` in the DAG layer. Entity
+  resolution therefore runs on the DAG layer only; tree positions never merge.
+- **Decisions carry a structured predicate**, an expression tree whose leaves
+  reference `DataElement` ids. This is the only link between the layers, and it
+  is what makes data gaps computable rather than asserted.
+
+The gold standard is
+`backend/tests/fixtures/returned_order/gold_tree.json` — hand-built from real
+source documents, and what "correct" means.
 
 ### Provenance is first-class, not metadata
 
@@ -238,8 +251,8 @@ Broaden connectors, add the human-in-the-loop review/correction interface.
   works and **did not move to Cypher in task 0040**; that would be a separate
   architectural change needing its own justification, the same boundary task
   0035 drew when it declined to push traversal into SQL. What it buys is
-  headroom: as queries get shapelier (all paths from any `Role` to an
-  `Exception`, filtered by process, as-of a date) hand-rolled BFS stops being
+  headroom: as queries get shapelier (all paths from any `Role` to a
+  denied outcome, filtered by process, as-of a date) hand-rolled BFS stops being
   cheap, and the temporal/reification model in this brief stays tidy in Cypher
   and gets ugly in Python. Node types are Neo4j *labels* and edge types are
   Neo4j *relationship types* — not properties on a generic `:Node`/`:REL`, which
@@ -318,11 +331,18 @@ Broaden connectors, add the human-in-the-loop review/correction interface.
 
 # Engineering process (how code lands in this repo)
 
-Ariadne is built on an agentic TDD workflow for Python 3.14. All development
-follows a strict red/green TDD cycle enforced by specialized subagents. Testing
-with pytest, linting with ruff, frontend with bun/Biome/Playwright, TUI (kanban
-board) with textual. The project brief above says *what* to build; this section
-governs *how* changes are made.
+Ariadne is built on an agentic TDD workflow. All development follows a strict
+red/green/**refactor** cycle enforced by specialized subagents. Testing with
+pytest, linting and formatting with ruff, environments and dependencies with uv,
+frontend with bun/Biome/Playwright, TUI (kanban board) with textual. The project
+brief above says *what* to build; this section governs *how* changes are made.
+
+The Python version is **not pinned here** — `requires-python` in
+`backend/pyproject.toml` is the single source of truth (currently `>=3.14,<4.0`)
+and uv resolves the interpreter from it. Do not hardcode a version in code, CI,
+or task files. The one thing worth knowing is the reverse of a pin: agents must
+never judge Python syntax with a bare `python3`, because that is usually an older
+interpreter — see the note in `.claude/agents/tdd.md`.
 
 ## Layout
 
@@ -346,21 +366,57 @@ Every code change follows this process:
 
 1. **Claim the task** — orchestrator sets `status: in-progress`, `owner: tdd`
    **before** delegating.
-2. **Write a failing test first** — delegate to the `tdd` subagent for feature
-   work. It writes a failing test, implements minimal code, runs the tests +
-   linter, and reports back. It does NOT touch task frontmatter.
-3. **Hand off for review** — orchestrator sets `status: review`,
+2. **Derive a failing test from the acceptance criteria** — delegate to the `tdd`
+   subagent for feature work. It derives a test from the task's acceptance
+   criteria, confirms it fails *behaviourally*, implements minimal code,
+   falsifies the test against a deliberately broken implementation, refactors,
+   runs the tests + linter, and reports back. It does NOT touch task frontmatter.
+3. **Act on the tdd subagent's report** — it has four possible outcomes. See
+   "Handling the tdd report" below.
+4. **Hand off for review** — orchestrator sets `status: review`,
    `owner: reviewer`, then delegates to the `reviewer` subagent. It is read-only
    and runs on a lighter model tier in its own cleared context. It does NOT
    modify files or task status — it returns a verdict.
-4. **Act on the reviewer's verdict** — orchestrator responsibility, and easy to
+5. **Act on the reviewer's verdict** — orchestrator responsibility, and easy to
    forget:
    - The reviewer's final line is `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`.
    - On `APPROVE`: set the task's `status` to `done` and clear `owner`.
    - On `REQUEST_CHANGES`: set `status: in-progress`, `owner: tdd`, re-delegate
      to the `tdd` subagent with the findings; the cycle repeats.
+   - **WARNING-only verdicts may be accepted deliberately.** The reviewer
+     withholds `APPROVE` for any WARNING, but some warnings ("this behaviour is
+     unprotected") are reasonable to accept rather than fix. The orchestrator may
+     override a WARNING-only `REQUEST_CHANGES` **only after confirming with the
+     human**, and must record the accepted warning and the reason in the task
+     file's prose body before setting `done`. CRITICAL findings are never
+     overridden.
+   - **Escalate on the second round trip.** If the same finding survives two
+     `REQUEST_CHANGES` cycles, stop delegating and surface it to the human.
+     Repeated cycles on one finding usually mean the reviewer and the tdd agent
+     disagree about whether the *test* is correct, and neither of them can settle
+     that.
 
-Never write implementation code before a failing test exists.
+Never write implementation code before a test fails **for the right reason** — an
+assertion failure describing the expected behaviour, not an `ImportError`,
+`NameError`, a failed `tsc`, or a collection error.
+
+## Handling the tdd report
+
+The tdd subagent is instructed to stop rather than guess or work around an
+obstacle. That only works if the orchestrator has somewhere to put each outcome —
+an ignored report teaches the agent to route around problems silently instead.
+
+| Report | Orchestrator action |
+| --- | --- |
+| **Success** — criteria covered, falsifications caught, tests + linter green | `status: review`, `owner: reviewer`, delegate to `reviewer` |
+| **Blocked on spec** — acceptance criteria missing, vague, or contradictory | `status: blocked`, clear `owner`, surface to the human. Do **not** re-delegate with the same task file. Re-delegate only once the criteria are written. |
+| **Disputed test** — an existing test encodes an assumption the agent believes is wrong; it was left failing | `status: blocked`, clear `owner`, surface to the human with the agent's reasoning. The human decides whether the test or the implementation changes. Do **not** instruct the agent to make it pass. |
+| **Failure** — implementation incomplete, tests or linter red for ordinary reasons | `status: in-progress`, `owner: tdd`, re-delegate with the failure detail |
+
+A red suite is not automatically a failure. A disputed test is a *successful*
+outcome of the workflow — it is the mechanism that stops the design from
+ossifying around a provisional assertion — and it must not be resolved by
+re-delegating until green.
 
 ## Status writes belong to the orchestrator
 
@@ -385,7 +441,14 @@ Tasks live in `.tasks/` as markdown files with YAML frontmatter.
 
 - **Naming**: `NNNN-short-description.md` (e.g., `0001-add-login.md`)
 - **Template**: See `.tasks/_template.md` for the required frontmatter schema
-- **Statuses**: `backlog` → `todo` → `in-progress` → `review` → `done`
+- **Acceptance criteria are mandatory.** A task with no stated criteria cannot be
+  delegated — the tdd subagent derives its tests from them, and a guessed
+  criterion produces a test and an implementation that are wrong in the same
+  direction and agree with each other forever. Write them before moving a task to
+  `todo`.
+- **Statuses**: `backlog` → `todo` → `in-progress` → `review` → `done`, plus
+  `blocked` (entered from `in-progress`, exits back to `in-progress` once the
+  human resolves it).
 - **`updated` is a real field here.** The template Ariadne is built on drops it
   in favour of file mtime; Ariadne keeps it, because all 43 existing task files
   carry it and mtime does not survive a fresh clone. The orchestrator maintains
@@ -396,8 +459,40 @@ Task status transitions are made **exclusively by the orchestrator** — see
 - `in-progress` (and `owner: tdd`) before delegating to `tdd`
 - `review` (and `owner: reviewer`) after `tdd` reports success, before
   delegating to `reviewer`
+- `blocked` (and `owner` cleared) when `tdd` reports a spec gap or a disputed test
 - `done` (and `owner` cleared) when the reviewer returns `VERDICT: APPROVE`
 - back to `in-progress` / `owner: tdd` on `VERDICT: REQUEST_CHANGES`
+
+## Test strategy
+
+- **Outer loop first.** Pin behaviour at the outermost boundary that can observe
+  it — Playwright for UI behaviour, the FastAPI test client for routes, direct
+  invocation for the CLI and `scripts/`. Add an inner unit test only for
+  genuinely tricky logic (parsing, arithmetic, state machines, edge-case-dense
+  code). The 3D layout maths in `frontend/src/components/Graph/forces.ts` is the
+  standing example of an inner test earning its place: it is kept free of React
+  and three precisely so it is testable without a canvas.
+- **Thin in the middle.** Strong outer loop, deliberately chosen inner tests,
+  near-nothing in between. This is the shape that survives an agent rewriting
+  large chunks of the interior, which is the normal case here.
+- **A test must be able to fail.** Every new test is falsified against a
+  deliberately broken implementation before it counts. A test that cannot fail is
+  worse than no test — it reports safety it does not provide.
+- **Adding a test requires a stated reason.** Coverage percentage is not a reason.
+  Every test is a constraint on future refactoring; the suite should be small,
+  fast, and deterministic, not comprehensive.
+- **Mock only external things** — network, clock, randomness, filesystem, paid
+  APIs, LLM calls. A test asserting a mock was called tests wiring, not
+  behaviour, and stays green through a total rewrite of the logic beneath it.
+- **Never weaken a test to get green.** No `skip` / `xfail` / `skipif` /
+  `test.skip`, deletions, tests renamed or excluded out of collection, loosened
+  assertions, widened tolerances, or broadened exception catches. If a test is
+  wrong, it gets disputed and escalated, not silenced.
+- **Wait on conditions, not durations.** No `sleep()` and no retry-until-pass. A
+  flaky test is a vacuous test with extra steps.
+- **Extraction and resolution changes are scored against the Phase 0 gold
+  standard** (`backend/tests/fixtures/returned_order/gold_tree.json`) before the
+  task moves on, with before/after numbers in the report.
 
 ## Verification commands
 
@@ -435,6 +530,7 @@ uv run pytest tests/ariadne            # Fast loop on app/ariadne/**
 bash scripts/test.sh                   # Adds the auth/user suite — needs Postgres
 
 # Frontend (from frontend/)
+bun run test:unit                      # bun test src/ — pure modules, no browser
 bun run lint                           # Biome check + write
 bun run build                          # Type-check and compile
 bun run test                           # Playwright end-to-end (needs the stack up)
@@ -448,11 +544,20 @@ python scripts/kanban.py               # View task board (TUI)
 
 # The Ariadne CLI (from the repo root)
 uv run ariadne --help
-uv run ariadne query backend/tests/fixtures/returned_order/gold_graph.json find return
+uv run ariadne query backend/tests/fixtures/returned_order/gold_tree.json find inspection
 ```
 
 `agents` is a default dependency group, so plain `uv run pytest` and
 `python scripts/kanban.py` work at the root without `--group agents`.
+
+**uv and lockfiles, no exceptions.** Every command needing the Python environment
+goes through `uv run` — do not create, activate or reference a virtualenv by
+hand, and never `pip install` anything. Dependencies enter via `uv add` (Python)
+or `bun add` (frontend), which update the manifest and the lockfile together.
+Never hand-edit `uv.lock` or `bun.lock`; they are generated and committed, so a
+lockfile edit in a diff is a review finding. If the environment looks stale or a
+declared dependency fails to import, run `uv sync` before concluding anything is
+broken.
 
 Formatter conventions are pinned in `[tool.ruff.format]` in both
 `pyproject.toml` and `backend/pyproject.toml` (double quotes, spaces, LF, line
@@ -487,4 +592,12 @@ transplanted core to strict is its own follow-up task.
 - **Flat over nested**: Keep module structure simple.
 - **No dead code**: Delete unused code, don't comment it out.
 - **Tests mirror code**: domain tests in `backend/tests/ariadne/`, API tests in
-  `backend/tests/api/`, tooling tests in `tests/`.
+  `backend/tests/api/`, tooling tests in `tests/`, frontend unit tests beside
+  the module as `*.test.ts` under `frontend/src/`, Playwright specs in
+  `frontend/tests/`. Ariadne keeps this mirrored layout rather than the
+  template's `tests/unit` + `tests/acceptance` split — the boundary here is the
+  language and the runner, which the split does not model.
+- **Style is owned by the formatters**, not by this file. Import order, quoting,
+  line length and naming come from the ruff config in `pyproject.toml` and
+  `backend/pyproject.toml`, and from Biome in `frontend/biome.json`. Run the tool
+  rather than restating its rules.

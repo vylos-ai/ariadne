@@ -1,9 +1,9 @@
 ---
-status: in-progress
+status: done
 priority: high
-owner: tdd
+owner:
 created: 2026-08-07
-updated: 2026-08-07
+updated: 2026-08-17
 ---
 
 # Make the 3D graph legible: a linear spine that blooms into spheres

@@ -18,6 +18,9 @@ export type GraphEdge = {
     type: string;
     source: string;
     target: string;
+    properties: {
+        [key: string]: unknown;
+    };
     evidence_ids: Array<(string)>;
 };
 
@@ -42,10 +45,6 @@ export type GraphPublic = {
 
 export type HTTPValidationError = {
     detail?: Array<ValidationError>;
-};
-
-export type MermaidPublic = {
-    mermaid: string;
 };
 
 export type Message = {
@@ -75,6 +74,18 @@ export type PrivateUserCreate = {
     password: string;
     full_name: string;
     is_verified?: boolean;
+};
+
+/**
+ * A rendered diagram. The graph is the source of truth; this is a view.
+ *
+ * Text rather than a file: every projection is generated on demand from a
+ * graph query (CLAUDE.md), so there is nothing to store and nothing to keep
+ * in sync.
+ */
+export type ProjectionPublic = {
+    format: string;
+    diagram: string;
 };
 
 export type Token = {
@@ -146,13 +157,19 @@ export type GraphReadNodeData = {
 
 export type GraphReadNodeResponse = (NodePublic);
 
+export type GraphReadMermaidResponse = (ProjectionPublic);
+
+export type GraphReadSequenceData = {
+    stepId: string;
+};
+
+export type GraphReadSequenceResponse = (ProjectionPublic);
+
 export type GraphReadEvidenceData = {
     nodeId: string;
 };
 
 export type GraphReadEvidenceResponse = (EvidencePublic);
-
-export type GraphReadMermaidResponse = (MermaidPublic);
 
 export type LoginLoginAccessTokenData = {
     formData: Body_login_login_access_token;

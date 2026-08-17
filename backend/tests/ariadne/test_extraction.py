@@ -93,8 +93,8 @@ def test_extraction_payload_type_hints_are_plain_strings_not_enums():
 
     assert node_type_field.annotation is str
     assert edge_type_field.annotation is str
-    assert "ProcessStep" in node_type_field.description
-    assert "triggers" in edge_type_field.description
+    assert "Step" in node_type_field.description
+    assert "then" in edge_type_field.description
 
 
 def test_node_type_hint_advertises_process_to_the_model():
@@ -110,23 +110,33 @@ def test_instructions_tell_the_model_how_to_name_and_attribute_processes():
     instructions = _INSTRUCTIONS.lower()
 
     assert "process" in instructions
-    assert "part_of" in instructions
+    assert "'then' edges" in instructions
     # named by what the business calls it, and never invented
     assert "business" in instructions
     assert "invent" in instructions
 
 
-def test_default_payload_emits_an_evidence_backed_process_with_members():
+def test_default_payload_is_a_valid_graph_under_the_tree_dag_model():
+    # The canned payload is what every offline test of the pipeline sees, so
+    # a payload that violates the model would quietly train the whole suite
+    # on an invalid graph.
     result = FakeExtractionProvider().extract("anything")
 
     processes = [n for n in result.nodes if n.type is NodeType.PROCESS]
     assert len(processes) == 1
     assert processes[0].evidence_ids, "process node must be evidence-backed"
 
-    part_of = [e for e in result.edges if e.type is EdgeType.PART_OF]
-    assert len(part_of) == 1
-    assert part_of[0].target == processes[0].id
-    assert part_of[0].evidence_ids, "part_of must be evidence-backed like any edge"
+    then_edges = [e for e in result.edges if e.type is EdgeType.THEN]
+    assert len(then_edges) == 1
+    assert then_edges[0].source == processes[0].id
+    assert then_edges[0].evidence_ids, "then must be evidence-backed like any edge"
+
+    graph = InMemoryGraphStore()
+    for node in result.nodes:
+        graph.add_node(node)
+    for edge in result.edges:
+        graph.add_edge(edge)
+    assert validate(graph) == []
 
 
 def test_pydanticai_provider_parses_agent_output_into_schema_objects():
@@ -140,7 +150,7 @@ def test_pydanticai_provider_parses_agent_output_into_schema_objects():
             },
             {
                 "id": "step-1",
-                "type": "ProcessStep",
+                "type": "Step",
                 "name": "Receive returned order",
                 "evidence_ids": ["ev-1"],
             },
@@ -173,13 +183,13 @@ def test_pydanticai_provider_rejects_ungrounded_edge_via_schema_post_init():
         "nodes": [
             {
                 "id": "step-1",
-                "type": "ProcessStep",
+                "type": "Step",
                 "name": "Receive returned order",
             }
         ],
         "edges": [
             {
-                "type": "triggers",
+                "type": "then",
                 "source": "step-1",
                 "target": "step-1",
                 "evidence_ids": [],
@@ -252,7 +262,7 @@ def test_extracted_name_becomes_the_nodes_resolvable_label():
             },
             {
                 "id": "step-1",
-                "type": "ProcessStep",
+                "type": "Step",
                 "name": "Inspect returned item",
                 "properties": {"description": "a much longer sentence"},
                 "evidence_ids": ["ev-1"],
@@ -290,7 +300,7 @@ def test_label_less_node_is_kept_unlabelled_and_reported_not_invented():
             {"id": "ev-1", "type": "Evidence", "properties": {"text": "quote"}},
             {
                 "id": "inspect-returned-item",
-                "type": "ProcessStep",
+                "type": "Step",
                 "properties": {"description": "The clerk inspects the returned item."},
                 "evidence_ids": ["ev-1"],
             },
@@ -309,8 +319,11 @@ def test_label_less_node_is_kept_unlabelled_and_reported_not_invented():
         graph.add_node(node)
     violations = validate(graph)
 
+    # Full equality, not a filter: the unlabelled step is also an orphan in
+    # the tree (nothing chains to it), and both facts are worth stating.
     assert [(v.kind, v.subject) for v in violations] == [
-        ("missing_label", "inspect-returned-item")
+        ("missing_label", "inspect-returned-item"),
+        ("tree_parent", "inspect-returned-item"),
     ]
 
 
@@ -319,7 +332,7 @@ def test_pydanticai_provider_rejects_a_model_response_with_an_unnamed_node():
     # enforced by pydantic before anything reaches the graph, so an unnamed
     # node fails loudly rather than arriving label-less.
     payload_args = {
-        "nodes": [{"id": "step-1", "type": "ProcessStep", "properties": {}}],
+        "nodes": [{"id": "step-1", "type": "Step", "properties": {}}],
         "edges": [],
     }
     provider = PydanticAIExtractionProvider(

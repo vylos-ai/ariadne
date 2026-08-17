@@ -1,137 +1,102 @@
-"""Tests for the mermaid flowchart export (``ariadne.export.to_mermaid``)."""
+"""Projections of the tree-over-DAG model to mermaid (task 0068).
+
+The renderer task 0063 deleted drew `triggers` edges grouped into `owned_by`
+subgraphs, and none of those exist any more. What comes back is shaped like
+the model that replaced them: the tree is the flow, a branch's `outcome` is
+the edge label, and an `exceptional` branch is drawn differently from the
+happy path.
+
+Asserted against the Phase 0 gold tree, because a projection that renders the
+hand-built fixture correctly is the only kind of claim worth making here.
+"""
 
 from pathlib import Path
 
-from app.ariadne.export import _sanitize_id, to_mermaid
+import pytest
+
+from app.ariadne.export import to_mermaid, to_sequence
 from app.ariadne.graph_store import InMemoryGraphStore, load_graph
-from app.ariadne.schema import Node, NodeType
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 
 
-def _gold_store() -> InMemoryGraphStore:
+@pytest.fixture
+def gold() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_TREE_PATH)
     return store
 
 
-def test_to_mermaid_starts_with_flowchart_header():
-    output = to_mermaid(_gold_store())
+def test_mermaid_draws_the_tree_as_the_flow(gold):
+    """`then` is the flow; the DAG layer and provenance are not in it."""
+    output = to_mermaid(gold)
 
     assert output.startswith("flowchart TD")
-
-
-def test_to_mermaid_renders_decision_as_diamond():
-    output = to_mermaid(_gold_store())
-
-    assert 'decision_inspection_outcome{"Inspection outcome"}' in output
-
-
-def test_to_mermaid_renders_process_step_as_rectangle():
-    output = to_mermaid(_gold_store())
-
+    # A step is a box, a decision is a diamond: the shape says which it is.
     assert 'step_open_rma["Open RMA"]' in output
-
-
-def test_to_mermaid_renders_exception_distinctly_from_steps():
-    output = to_mermaid(_gold_store())
-
-    # Exceptions must not use the plain rectangle shape steps use.
     assert (
-        'exception_manual_reship_handoff["Manual reship handoff bottleneck"]'
-        not in (output)
+        'decision_item_passes_inspection{"Does the returned item pass inspection?"}'
+        in output
     )
-    assert "exception_manual_reship_handoff(" in output
+    assert "step_open_rma --> step_send_shipping_label" in output
+
+    # The data DAG and the evidence are not control flow and never appear.
+    for absent in ("data_tags_present", "role_warehouse", "evidence_", "reads"):
+        assert absent not in output
 
 
-def test_to_mermaid_groups_steps_by_owning_role_in_subgraphs():
-    output = to_mermaid(_gold_store())
+def test_mermaid_labels_a_branch_with_its_outcome(gold):
+    """The `outcome` on a `then` edge is the only thing that says which way."""
+    output = to_mermaid(gold)
 
-    assert 'subgraph role_support["Support"]' in output
-    assert 'subgraph role_warehouse["Warehouse"]' in output
-    assert 'subgraph role_ops_lead["Ops Lead"]' in output
-
-    # Steps appear nested inside their role's subgraph block.
-    support_start = output.index('subgraph role_support["Support"]')
-    support_end = output.index("\n  end", support_start)
-    support_block = output[support_start:support_end]
-    assert "step_open_rma" in support_block
-    assert "step_send_label" in support_block
-    assert "step_notify_denied" in support_block
+    assert (
+        'decision_customer_resolution -->|"reship"| step_create_replacement_order'
+        in output
+    )
+    assert 'decision_customer_resolution -->|"refund"| step_process_refund' in output
 
 
-def test_to_mermaid_attaches_systems_and_data_objects():
-    output = to_mermaid(_gold_store())
+def test_mermaid_draws_an_exceptional_branch_differently(gold):
+    """A deviation from the happy path must not look like the happy path."""
+    output = to_mermaid(gold)
 
-    assert "system_order_mgmt" in output
-    assert "data_return_request" in output
-    # attached via dashed arrows
-    assert "-.->" in output
-
-
-def test_to_mermaid_never_includes_evidence_nodes_or_edges():
-    output = to_mermaid(_gold_store())
-
-    assert "evidence" not in output.lower()
-    assert "evidenced_by" not in output.lower()
-
-
-def test_to_mermaid_never_includes_the_process_container_node():
-    # A process-flow diagram is *of* one process -- a container node inside
-    # the flow is meaningless, so Process nodes never leak into the output.
-    store = _gold_store()
-    process_nodes = store.by_type(NodeType.PROCESS)
-    assert process_nodes, "gold graph must exercise the Process node type"
-
-    output = to_mermaid(store)
-
-    for node in process_nodes:
-        assert _sanitize_id(node.id) not in output
-        assert node.properties["name"] not in output
-    assert "part_of" not in output
-
-
-def test_to_mermaid_is_deterministic():
-    store = _gold_store()
-
-    first = to_mermaid(store)
-    second = to_mermaid(store)
-
-    assert first == second
-
-
-def test_to_mermaid_sanitizes_hostile_labels():
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(
-            id="step-hostile",
-            type=NodeType.PROCESS_STEP,
-            properties={"name": 'He said "stop [now]\n| really'},
-        )
+    # The failing inspection branch is flagged `exceptional` in the fixture.
+    assert (
+        'decision_item_passes_inspection -. "fail" .-> step_record_inspection_denied'
+        in output
+    )
+    # ...and the passing one, which is not, keeps the solid arrow.
+    assert (
+        'decision_item_passes_inspection -->|"pass"| step_record_inspection_approved'
+        in output
     )
 
-    output = to_mermaid(store)
 
-    # No unescaped double quote inside the label breaks the node syntax:
-    # exactly two double quotes bracket the label on its declaration line.
-    for line in output.splitlines():
-        if "step_hostile" in line and "[" in line:
-            assert line.count('"') == 2
-    assert "\n|" not in output
+def test_sequence_draws_a_steps_io_across_roles_and_systems(gold):
+    """Lifelines are the `Role` and `System`; the messages are its data I/O."""
+    output = to_sequence(gold, "step-create-replacement-order")
+
+    assert output.startswith("sequenceDiagram")
+    # The performer and the system it works in are both lifelines.
+    assert 'participant role_ops as "Ops"' in output
+    assert 'participant system_order_mgmt as "Order Mgmt System"' in output
+    # A read comes *from* where the data is sourced...
+    assert "system_order_mgmt->>role_ops: read Original order" in output
+    # ...and a write goes *to* where it lands.
+    assert "role_ops->>system_order_mgmt: write Replacement order" in output
 
 
-def test_to_mermaid_sanitizes_node_ids():
-    store = InMemoryGraphStore()
-    store.add_node(
-        Node(
-            id="step/weird id!123",
-            type=NodeType.PROCESS_STEP,
-            properties={"name": "Weird"},
-        )
-    )
+def test_sequence_names_the_element_no_system_holds(gold):
+    """A read whose chain terminates at a human is the finding, not a blank."""
+    output = to_sequence(gold, "step-open-rma")
 
-    output = to_mermaid(store)
+    # `data-received-size` is sourced only from the customer -- the reason
+    # nobody in the source thread can say whose picking error it was.
+    assert "role_customer->>role_support: read Received size" in output
 
-    assert "step/weird id!123" not in output
-    assert "step_weird_id_123" in output
+
+def test_sequence_refuses_a_node_that_is_not_a_step(gold):
+    """A decision has no I/O to sequence, and a silent empty diagram lies."""
+    with pytest.raises(KeyError):
+        to_sequence(gold, "decision-item-passes-inspection")

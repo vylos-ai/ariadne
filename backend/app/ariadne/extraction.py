@@ -117,9 +117,10 @@ _INSTRUCTIONS = (
     "handling a returned order, onboarding a supplier), not a single step "
     "and not a department. Name it the way the business names it, using the "
     "wording the source text uses; do not coin a tidier name of your own. "
-    "Attribute the steps, decisions and exceptions you extract to the "
-    "process they belong to with a 'part_of' edge pointing at the Process "
-    "node; a step may belong to more than one process.\n\n"
+    "Control flow is a tree: chain the steps and decisions you extract off "
+    "the Process node with 'then' edges, so a step's process is the root of "
+    "its ancestry. Each step or decision has exactly one incoming 'then' "
+    "edge.\n\n"
     "Do not invent a process. If the text only mentions isolated steps and "
     "never indicates what larger piece of work they are part of, emit the "
     "steps with no Process node at all -- a missing process is far better "
@@ -195,7 +196,7 @@ _DEFAULT_PAYLOAD = {
         },
         {
             "id": "step-1",
-            "type": "ProcessStep",
+            "type": "Step",
             "name": "Receive returned order",
             "evidence_ids": ["ev-1"],
         },
@@ -214,9 +215,9 @@ _DEFAULT_PAYLOAD = {
             "evidence_ids": [],
         },
         {
-            "type": "part_of",
-            "source": "step-1",
-            "target": "process-1",
+            "type": "then",
+            "source": "process-1",
+            "target": "step-1",
             "evidence_ids": ["ev-1"],
         },
     ],

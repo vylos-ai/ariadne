@@ -70,14 +70,16 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-graph-process: var(--graph-process);
-  --color-graph-process-step: var(--graph-process-step);
+  --color-graph-step: var(--graph-step);
   --color-graph-decision: var(--graph-decision);
+  --color-graph-data-element: var(--graph-data-element);
+  --color-graph-activity: var(--graph-activity);
   --color-graph-role: var(--graph-role);
   --color-graph-system: var(--graph-system);
-  --color-graph-data-object: var(--graph-data-object);
-  --color-graph-exception: var(--graph-exception);
-  --color-graph-policy: var(--graph-policy);
   --color-graph-evidence: var(--graph-evidence);
+  --color-graph-system-backed: var(--graph-system-backed);
+  --color-graph-human-only: var(--graph-human-only);
+  --color-graph-unsourced: var(--graph-unsourced);
   --color-graph-edge: var(--graph-edge);
   --color-graph-dim: var(--graph-dim);
   --color-graph-highlight: var(--graph-highlight);
@@ -119,23 +121,35 @@
   --sidebar-border: oklch(0.918 0.02 264.5);
   --sidebar-ring: oklch(0.456 0.209 262.1);
 
-  /* Process-graph node types (task 0044). One token per NodeType in
-     app/ariadne/schema.py, so the renderer never hardcodes a colour: the
-     three.js materials are built by resolving these against the live
-     computed style, which is what makes light/dark work at all. Hues are
+  /* Process-graph node types (task 0044, re-modelled in 0064). One token per
+     NodeType in app/ariadne/schema.py, so the renderer never hardcodes a
+     colour: the three.js materials are built by resolving these against the
+     live computed style, which is what makes light/dark work at all. Hues are
      spread far enough apart to stay distinguishable side by side; on the
      light surfaces the lightness sits low so nodes read as ink, not pastel.
-     `Process` deliberately takes the Vylos primary — it is the container
-     every other node hangs off. */
+     `Process` deliberately takes the Vylos primary — it is the root of the
+     tree every other position hangs off.
+
+     The order below is the model's own (docs/process-model.md §1): the tree
+     layer first, then the DAG layer, then provenance. */
   --graph-process: oklch(0.456 0.209 262.1);
-  --graph-process-step: oklch(0.56 0.13 232);
+  --graph-step: oklch(0.56 0.13 232);
   --graph-decision: oklch(0.63 0.16 62);
+  --graph-data-element: oklch(0.55 0.1 192);
+  --graph-activity: oklch(0.55 0.16 342);
   --graph-role: oklch(0.53 0.13 152);
   --graph-system: oklch(0.53 0.17 302);
-  --graph-data-object: oklch(0.55 0.1 192);
-  --graph-exception: oklch(0.55 0.19 27);
-  --graph-policy: oklch(0.55 0.16 342);
   --graph-evidence: oklch(0.6 0.03 267);
+
+  /* Automation readiness (docs/process-model.md §6), used where a decision's
+     data dependencies are drawn: green where a system holds the data, amber
+     where only a person does, red where nothing does. This is a *computed*
+     classification rather than a node type, which is why it has its own
+     tokens instead of borrowing --graph-data-element. */
+  --graph-system-backed: oklch(0.55 0.15 152);
+  --graph-human-only: oklch(0.63 0.16 62);
+  --graph-unsourced: oklch(0.55 0.2 25);
+
   --graph-edge: oklch(0.7 0.03 265);
   /* What "de-emphasised" means: close enough to the background to recede,
      far enough to still show the graph's shape. */
@@ -196,14 +210,16 @@
      background. Kept as a separate block rather than a filter so each type
      stays legible on its own terms. */
   --graph-process: oklch(0.65 0.19 262.4);
-  --graph-process-step: oklch(0.75 0.12 232);
+  --graph-step: oklch(0.75 0.12 232);
   --graph-decision: oklch(0.79 0.15 65);
+  --graph-data-element: oklch(0.78 0.1 192);
+  --graph-activity: oklch(0.73 0.15 342);
   --graph-role: oklch(0.75 0.14 153);
   --graph-system: oklch(0.72 0.16 302);
-  --graph-data-object: oklch(0.78 0.1 192);
-  --graph-exception: oklch(0.7 0.17 27);
-  --graph-policy: oklch(0.73 0.15 342);
   --graph-evidence: oklch(0.68 0.03 267);
+  --graph-system-backed: oklch(0.76 0.15 153);
+  --graph-human-only: oklch(0.79 0.15 65);
+  --graph-unsourced: oklch(0.7 0.18 25);
   --graph-edge: oklch(0.5 0.04 265);
   --graph-dim: oklch(0.43 0.035 265);
   --graph-highlight: oklch(0.766 0.152 61.5);

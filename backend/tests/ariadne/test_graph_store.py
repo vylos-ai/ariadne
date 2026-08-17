@@ -1,8 +1,8 @@
 import json
+from pathlib import Path
 
 import pytest
 
-from app.ariadne.baseline import GOLD_GRAPH_PATH
 from app.ariadne.graph_store import (
     GraphStore,
     InMemoryGraphStore,
@@ -14,9 +14,16 @@ from app.ariadne.neo4j_store import URI_SCHEMES, Neo4jGraphStore
 from app.ariadne.schema import Edge, EdgeType, Node, NodeType
 from tests.neo4j_fixtures import connected_store, require_server, uri_from_env
 
+GOLD_TREE_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "returned_order"
+    / "gold_tree.json"
+)
+
 
 def _step(node_id: str, name: str) -> Node:
-    return Node(id=node_id, type=NodeType.PROCESS_STEP, properties={"name": name})
+    return Node(id=node_id, type=NodeType.STEP, properties={"name": name})
 
 
 def _role(node_id: str, name: str) -> Node:
@@ -60,13 +67,13 @@ def test_add_node_upserts_existing_id(store):
     updated = _step("step-1", "Receive return request v2")
     store.add_node(updated)
     assert store.get_node("step-1") == updated
-    assert len(store.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(store.by_type(NodeType.STEP)) == 1
 
 
 def test_add_edge_requires_both_nodes_to_exist(store):
     store.add_node(_step("step-1", "Receive return request"))
     edge = Edge(
-        type=EdgeType.TRIGGERS,
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
@@ -78,7 +85,7 @@ def test_add_edge_requires_both_nodes_to_exist(store):
 def test_add_edge_rejects_missing_source_node(store):
     store.add_node(_step("step-2", "Inspect item"))
     edge = Edge(
-        type=EdgeType.TRIGGERS,
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
@@ -91,7 +98,7 @@ def test_add_edge_succeeds_when_both_nodes_exist(store):
     store.add_node(_step("step-1", "Receive return request"))
     store.add_node(_step("step-2", "Inspect item"))
     edge = Edge(
-        type=EdgeType.TRIGGERS,
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
@@ -102,9 +109,9 @@ def test_add_edge_succeeds_when_both_nodes_exist(store):
 
 def test_neighbors_returns_edges_in_both_directions(store):
     store.add_node(_step("step-1", "Receive return request"))
-    store.add_node(_role("role-1", "Warehouse Clerk"))
+    store.add_node(_role("role-1", "Warehouse"))
     edge = Edge(
-        type=EdgeType.OWNED_BY,
+        type=EdgeType.PERFORMED_BY,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
@@ -117,27 +124,27 @@ def test_neighbors_returns_edges_in_both_directions(store):
 def test_neighbors_filterable_by_edge_type(store):
     store.add_node(_step("step-1", "Receive return request"))
     store.add_node(_step("step-2", "Inspect item"))
-    store.add_node(_role("role-1", "Warehouse Clerk"))
-    triggers_edge = Edge(
-        type=EdgeType.TRIGGERS,
+    store.add_node(_role("role-1", "Warehouse"))
+    then_edge = Edge(
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
     )
-    owned_by_edge = Edge(
-        type=EdgeType.OWNED_BY,
+    performed_by_edge = Edge(
+        type=EdgeType.PERFORMED_BY,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
     )
-    store.add_edge(triggers_edge)
-    store.add_edge(owned_by_edge)
+    store.add_edge(then_edge)
+    store.add_edge(performed_by_edge)
 
-    triggers_only = store.neighbors("step-1", edge_type=EdgeType.TRIGGERS)
-    assert triggers_only == [triggers_edge]
+    then_only = store.neighbors("step-1", edge_type=EdgeType.THEN)
+    assert then_only == [then_edge]
 
-    owned_by_only = store.neighbors("step-1", edge_type=EdgeType.OWNED_BY)
-    assert owned_by_only == [owned_by_edge]
+    performed_by_only = store.neighbors("step-1", edge_type=EdgeType.PERFORMED_BY)
+    assert performed_by_only == [performed_by_edge]
 
 
 def test_neighbors_for_unknown_node_returns_empty_list(store):
@@ -148,33 +155,33 @@ def test_neighbors_does_not_unique_on_source_target_pair(store):
     """Two differently-typed edges between the same node pair must both survive."""
     store.add_node(_step("step-1", "Receive return request"))
     store.add_node(_step("step-2", "Inspect item"))
-    triggers_edge = Edge(
-        type=EdgeType.TRIGGERS,
+    then_edge = Edge(
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
     )
-    depends_on_edge = Edge(
-        type=EdgeType.DEPENDS_ON,
+    instance_of_edge = Edge(
+        type=EdgeType.INSTANCE_OF,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
     )
-    store.add_edge(triggers_edge)
-    store.add_edge(depends_on_edge)
+    store.add_edge(then_edge)
+    store.add_edge(instance_of_edge)
 
     neighbors = store.neighbors("step-1")
     assert len(neighbors) == 2
-    assert triggers_edge in neighbors
-    assert depends_on_edge in neighbors
+    assert then_edge in neighbors
+    assert instance_of_edge in neighbors
 
 
 def test_by_type_filters_nodes(store):
     step = _step("step-1", "Receive return request")
-    role = _role("role-1", "Warehouse Clerk")
+    role = _role("role-1", "Warehouse")
     store.add_node(step)
     store.add_node(role)
-    assert store.by_type(NodeType.PROCESS_STEP) == [step]
+    assert store.by_type(NodeType.STEP) == [step]
     assert store.by_type(NodeType.ROLE) == [role]
     assert store.by_type(NodeType.SYSTEM) == []
 
@@ -183,19 +190,19 @@ def test_by_type_filters_edges(store):
     store.add_node(_step("step-1", "Receive return request"))
     store.add_node(_step("step-2", "Inspect item"))
     edge = Edge(
-        type=EdgeType.TRIGGERS,
+        type=EdgeType.THEN,
         source="step-1",
         target="step-2",
         evidence_ids=["evidence-1"],
     )
     store.add_edge(edge)
-    assert store.by_type(EdgeType.TRIGGERS) == [edge]
-    assert store.by_type(EdgeType.REQUIRES) == []
+    assert store.by_type(EdgeType.THEN) == [edge]
+    assert store.by_type(EdgeType.READS) == []
 
 
 def test_all_nodes_returns_every_node_regardless_of_type(store):
     step = _step("step-1", "Receive return request")
-    role = _role("role-1", "Warehouse Clerk")
+    role = _role("role-1", "Warehouse")
     store.add_node(step)
     store.add_node(role)
 
@@ -204,23 +211,26 @@ def test_all_nodes_returns_every_node_regardless_of_type(store):
 
 def test_all_edges_returns_every_edge_regardless_of_type(store):
     store.add_node(_step("step-1", "Receive return request"))
-    store.add_node(_role("role-1", "Warehouse Clerk"))
-    owned = Edge(
-        type=EdgeType.OWNED_BY,
+    store.add_node(_role("role-1", "Warehouse"))
+    performed_by = Edge(
+        type=EdgeType.PERFORMED_BY,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
     )
-    requires = Edge(
-        type=EdgeType.REQUIRES,
+    reads = Edge(
+        type=EdgeType.READS,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
     )
-    store.add_edge(owned)
-    store.add_edge(requires)
+    store.add_edge(performed_by)
+    store.add_edge(reads)
 
-    assert sorted(store.all_edges(), key=lambda e: e.type.value) == [owned, requires]
+    assert sorted(store.all_edges(), key=lambda e: e.type.value) == [
+        performed_by,
+        reads,
+    ]
 
 
 def test_all_nodes_and_all_edges_are_empty_for_an_empty_store(store):
@@ -230,11 +240,11 @@ def test_all_nodes_and_all_edges_are_empty_for_an_empty_store(store):
 
 def test_dump_and_load_graph_round_trips_with_no_data_loss(store, tmp_path):
     step = _step("step-1", "Receive return request")
-    role = _role("role-1", "Warehouse Clerk")
+    role = _role("role-1", "Warehouse")
     store.add_node(step)
     store.add_node(role)
     edge = Edge(
-        type=EdgeType.OWNED_BY,
+        type=EdgeType.PERFORMED_BY,
         source="step-1",
         target="role-1",
         evidence_ids=["evidence-1"],
@@ -250,8 +260,8 @@ def test_dump_and_load_graph_round_trips_with_no_data_loss(store, tmp_path):
     assert restored.get_node("step-1") == step
     assert restored.get_node("role-1") == role
     assert restored.neighbors("step-1") == [edge]
-    assert restored.by_type(NodeType.PROCESS_STEP) == [step]
-    assert restored.by_type(EdgeType.OWNED_BY) == [edge]
+    assert restored.by_type(NodeType.STEP) == [step]
+    assert restored.by_type(EdgeType.PERFORMED_BY) == [edge]
 
 
 def test_load_graph_replaces_any_existing_content(store, tmp_path):
@@ -274,13 +284,13 @@ def test_dump_graph_preserves_the_on_disk_json_format(tmp_path):
     the seam moved off the protocol, the format did not.
     """
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_TREE_PATH)
 
     path = tmp_path / "graph.json"
     dump_graph(store, path)
 
-    assert json.loads(path.read_text()) == json.loads(GOLD_GRAPH_PATH.read_text())
-    assert path.read_text() == GOLD_GRAPH_PATH.read_text()
+    assert json.loads(path.read_text()) == json.loads(GOLD_TREE_PATH.read_text())
+    assert path.read_text() == GOLD_TREE_PATH.read_text()
 
 
 def test_round_trip_through_neo4j_matches_the_in_memory_store(store):
@@ -290,18 +300,27 @@ def test_round_trip_through_neo4j_matches_the_in_memory_store(store):
     nodes = [
         Node(
             id="step-1",
-            type=NodeType.PROCESS_STEP,
+            type=NodeType.STEP,
             properties={"name": "Inspect item", "sla": {"hours": 24, "tags": ["a"]}},
             evidence_ids=["evidence-1", "evidence-2"],
         ),
-        _role("role-1", "Warehouse Clerk"),
+        _role("role-1", "Warehouse"),
         Node(id="evidence-1", type=NodeType.EVIDENCE, properties={"source": "x.txt"}),
     ]
     edges = [
         Edge(
-            type=EdgeType.OWNED_BY,
+            type=EdgeType.PERFORMED_BY,
             source="step-1",
             target="role-1",
+            evidence_ids=["evidence-1"],
+        ),
+        # A ``then`` edge's branch outcome must survive the round trip too --
+        # it is what distinguishes two branches out of one Decision.
+        Edge(
+            type=EdgeType.THEN,
+            source="step-1",
+            target="role-1",
+            properties={"outcome": "fail", "exceptional": True},
             evidence_ids=["evidence-1"],
         ),
         Edge(type=EdgeType.EVIDENCED_BY, source="step-1", target="evidence-1"),
@@ -365,7 +384,7 @@ def test_open_store_json_creates_an_empty_store_when_asked_to(tmp_path):
     store = open_store(path, create=True)
 
     assert isinstance(store, InMemoryGraphStore)
-    assert store.by_type(NodeType.PROCESS_STEP) == []
+    assert store.by_type(NodeType.STEP) == []
 
 
 def test_open_store_json_raises_for_a_missing_file_by_default(tmp_path):

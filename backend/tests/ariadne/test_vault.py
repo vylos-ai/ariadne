@@ -15,7 +15,7 @@ from app.ariadne.vault import (
 def _step(node_id: str, name: str) -> Node:
     return Node(
         id=node_id,
-        type=NodeType.PROCESS_STEP,
+        type=NodeType.STEP,
         properties={"name": name},
         evidence_ids=["evidence-1"],
     )
@@ -32,7 +32,7 @@ def _build_store() -> InMemoryGraphStore:
     store.add_node(_role("role-1", "Warehouse Clerk"))
     store.add_edge(
         Edge(
-            type=EdgeType.TRIGGERS,
+            type=EdgeType.THEN,
             source="step-1",
             target="step-2",
             evidence_ids=["evidence-1"],
@@ -40,7 +40,7 @@ def _build_store() -> InMemoryGraphStore:
     )
     store.add_edge(
         Edge(
-            type=EdgeType.OWNED_BY,
+            type=EdgeType.PERFORMED_BY,
             source="step-1",
             target="role-1",
             evidence_ids=["evidence-1"],
@@ -59,7 +59,7 @@ def test_render_node_has_valid_yaml_frontmatter():
     frontmatter = yaml.safe_load(frontmatter_raw)
 
     assert frontmatter["id"] == "step-1"
-    assert frontmatter["type"] == "ProcessStep"
+    assert frontmatter["type"] == "Step"
     assert frontmatter["properties"] == {"name": "Receive return request"}
     assert frontmatter["evidence_ids"] == ["evidence-1"]
 
@@ -69,12 +69,12 @@ def test_render_node_groups_related_nodes_as_wiki_links_by_edge_type():
     node = store.get_node("step-1")
     text = render_node(node, store)
 
-    assert "## triggers" in text
+    assert "## then" in text
     assert "[[step-2]]" in text
-    assert "## owned_by" in text
+    assert "## performed_by" in text
     assert "[[role-1]]" in text
     # groups are alphabetically ordered by edge type (deterministic ordering)
-    assert text.index("## owned_by") < text.index("## triggers")
+    assert text.index("## performed_by") < text.index("## then")
 
 
 def test_render_node_is_deterministic():
@@ -109,36 +109,27 @@ def test_render_vault_writes_one_file_per_node(tmp_path):
     assert written == {"step-1", "step-2", "role-1"}
 
 
-def _exception(node_id: str, name: str) -> Node:
-    return Node(
-        id=node_id,
-        type=NodeType.EXCEPTION,
-        properties={"name": name},
-        evidence_ids=["evidence-1"],
-    )
-
-
 def test_render_index_lists_every_node_grouped_by_type_with_counts():
     store = _build_store()
     text = render_index(store)
 
-    assert "## ProcessStep (2)" in text
+    assert "## Step (2)" in text
     assert "## Role (1)" in text
     assert "- [[step-1]] — Receive return request" in text
     assert "- [[role-1]] — Warehouse Clerk" in text
     assert "3 nodes" in text
     # empty node types are not listed
-    assert "Policy" not in text
+    assert "DataElement" not in text
 
 
-def test_render_index_flags_exceptions_and_ungrounded_nodes():
+def test_render_index_flags_ungrounded_nodes():
+    # The only "needs attention" signal left: Exception nodes are gone, and a
+    # deviation from the happy path is now an ``exceptional`` ``then`` edge,
+    # which is a property of an edge and not of any node this index lists.
     store = _build_store()
-    store.add_node(_exception("exc-1", "Item arrives damaged"))
     text = render_index(store)
 
-    exceptions_section = text.split("### Exceptions (1)", 1)[1]
-    assert "- [[exc-1]] — Item arrives damaged" in exceptions_section.split("###", 1)[0]
-
+    assert "### Exceptions" not in text
     # role-1 has no evidence_ids
     ungrounded_section = text.split("### Nodes without evidence (1)", 1)[1]
     assert "- [[role-1]] — Warehouse Clerk" in ungrounded_section.split("##", 1)[0]
@@ -175,7 +166,9 @@ def test_render_index_lists_process_nodes_with_their_name():
     assert "- [[process-returns]] — Handling a returned order" in text
 
 
-def test_process_node_page_lists_its_member_steps():
+def test_process_node_page_lists_the_step_it_leads_to():
+    # A step's process is the root of its tree ancestry: ``part_of`` is gone
+    # because ``then`` already says it.
     store = _build_store()
     store.add_node(
         Node(
@@ -185,21 +178,19 @@ def test_process_node_page_lists_its_member_steps():
             evidence_ids=["evidence-1"],
         )
     )
-    for step_id in ("step-1", "step-2"):
-        store.add_edge(
-            Edge(
-                type=EdgeType.PART_OF,
-                source=step_id,
-                target="process-returns",
-                evidence_ids=["evidence-1"],
-            )
+    store.add_edge(
+        Edge(
+            type=EdgeType.THEN,
+            source="process-returns",
+            target="step-1",
+            evidence_ids=["evidence-1"],
         )
+    )
 
     text = render_node(store.get_node("process-returns"), store)
 
-    assert "## part_of" in text
+    assert "## then" in text
     assert "- [[step-1]]" in text
-    assert "- [[step-2]]" in text
 
 
 def test_render_index_is_deterministic():
@@ -266,8 +257,8 @@ def test_parse_vault_file_recovers_frontmatter_and_links(tmp_path):
     parsed = parse_vault_file(vault_dir / "step-1.md")
 
     assert parsed["id"] == "step-1"
-    assert parsed["type"] == "ProcessStep"
+    assert parsed["type"] == "Step"
     assert parsed["properties"] == {"name": "Receive return request"}
     assert parsed["evidence_ids"] == ["evidence-1"]
-    assert parsed["links"]["triggers"] == ["step-2"]
-    assert parsed["links"]["owned_by"] == ["role-1"]
+    assert parsed["links"]["then"] == ["step-2"]
+    assert parsed["links"]["performed_by"] == ["role-1"]

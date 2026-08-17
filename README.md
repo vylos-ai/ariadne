@@ -100,13 +100,16 @@ The domain core runs standalone — no database, no server, no frontend. This is
 the fastest way to see what Ariadne does:
 
 ```bash
-GOLD=backend/tests/fixtures/returned_order/gold_graph.json
+GOLD=backend/tests/fixtures/returned_order/gold_tree.json
 
-uv run ariadne validate $GOLD                          # provenance → 0 violations
-uv run ariadne query $GOLD find "inspect"              # fuzzy label lookup
-uv run ariadne query $GOLD describe step-inspect-item  # node + evidence-grounded facts
-uv run ariadne export $GOLD > process.mmd              # mermaid projection
+uv run ariadne validate $GOLD                       # structure + provenance → 0 violations
+uv run ariadne query $GOLD find "inspection"        # fuzzy label lookup
+uv run ariadne query $GOLD describe step-open-rma   # node + evidence-grounded facts
 ```
+
+There is no export command: the mermaid projection was keyed to the old node
+types and was deleted with them (task 0063). A tree-shaped renderer comes back
+in Phase F.
 
 [`HOW_TO_TEST.md`](./HOW_TO_TEST.md) walks the whole loop, including live
 extraction against a real provider.

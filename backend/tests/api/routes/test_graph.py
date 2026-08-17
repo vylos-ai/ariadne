@@ -27,13 +27,13 @@ from app.core.config import Settings, settings
 from tests.neo4j_fixtures import connected_store, uri_from_env
 
 FIXTURE_DIR = Path(__file__).parents[2] / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 API = settings.API_V1_STR
 
 
 def _gold_json_store(tmp_path):
     path = tmp_path / "graph.json"
-    path.write_text(GOLD_GRAPH_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    path.write_text(GOLD_TREE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     return open_store(path)
 
 
@@ -50,7 +50,7 @@ def client(request, tmp_path):
         # and this clears it again afterwards, or the next test inherits a
         # gold graph it never loaded.
         store = connected_store()
-        load_graph(store, GOLD_GRAPH_PATH)
+        load_graph(store, GOLD_TREE_PATH)
         assert open_store(uri_from_env()).all_nodes()  # really reachable by URI
         teardown = store
 
@@ -85,7 +85,7 @@ def test_get_graph_returns_the_complete_node_and_edge_set(client):
     # The graph view draws whatever this endpoint returns, so anything missing
     # here is invisible in the UI. Compare against the gold fixture itself
     # rather than re-deriving the expectation from the store.
-    gold = json.loads(GOLD_GRAPH_PATH.read_text(encoding="utf-8"))
+    gold = json.loads(GOLD_TREE_PATH.read_text(encoding="utf-8"))
     body = client.get(f"{API}/graph").json()
 
     assert {n["id"] for n in body["nodes"]} == {n["id"] for n in gold["nodes"]}
@@ -96,20 +96,19 @@ def test_get_graph_returns_the_complete_node_and_edge_set(client):
     assert len(body["edges"]) == len(gold["edges"])
 
 
-def test_get_graph_covers_every_node_and_edge_type_in_the_gold_graph(client):
-    # to_mermaid deliberately projects only process content, dropping Policy,
-    # Evidence, depends_on and escalates_to. The API must not: the raw view
-    # exists precisely to show the four node types and two edge types the
-    # process-flow projection hides.
-    gold = json.loads(GOLD_GRAPH_PATH.read_text(encoding="utf-8"))
+def test_get_graph_covers_every_node_and_edge_type_in_the_gold_tree(client):
+    # The raw view is the one place the whole graph is visible, both layers
+    # of it: the DAG's Role/System/DataElement as well as the control-flow
+    # tree. Nothing is filtered out on the way to the client.
+    gold = json.loads(GOLD_TREE_PATH.read_text(encoding="utf-8"))
     gold_node_types = {n["type"] for n in gold["nodes"]}
     gold_edge_types = {e["type"] for e in gold["edges"]}
     assert gold_node_types <= NODE_TYPES
     assert gold_edge_types <= EDGE_TYPES
-    # Guard the fixture itself: if it stops exercising the hidden-by-mermaid
-    # types, this test stops proving anything.
-    assert {"Policy", "Evidence", "Role", "System"} <= gold_node_types
-    assert {"depends_on", "escalates_to"} <= gold_edge_types
+    # Guard the fixture itself: if it stops exercising both layers, this test
+    # stops proving anything.
+    assert {"Evidence", "Role", "System", "DataElement"} <= gold_node_types
+    assert {"then", "derived_from", "sourced_from"} <= gold_edge_types
 
     body = client.get(f"{API}/graph").json()
     assert {n["type"] for n in body["nodes"]} == gold_node_types
@@ -126,15 +125,37 @@ def test_get_graph_nodes_and_edges_carry_evidence_ids(client):
         assert node["label"]
     for edge in body["edges"]:
         assert isinstance(edge["evidence_ids"], list), edge
+        assert isinstance(edge["properties"], dict), edge
         assert edge["source"] and edge["target"] and edge["type"]
 
 
+def test_get_graph_carries_branch_outcomes_through_to_the_client(client):
+    # A pydantic response model drops any field it doesn't declare, so an
+    # undeclared ``properties`` would silently make the two branches out of a
+    # Decision indistinguishable in the UI.
+    gold = json.loads(GOLD_TREE_PATH.read_text(encoding="utf-8"))
+    expected = {
+        (e["source"], e["target"]): e["properties"]
+        for e in gold["edges"]
+        if e["properties"]
+    }
+    assert expected, "the fixture must exercise edge properties"
+
+    body = client.get(f"{API}/graph").json()
+    actual = {
+        (e["source"], e["target"]): e["properties"]
+        for e in body["edges"]
+        if e["properties"]
+    }
+    assert actual == expected
+
+
 def test_get_node_returns_node_with_facts(client):
-    response = client.get(f"{API}/nodes/step-inspect-item")
+    response = client.get(f"{API}/nodes/step-record-inspection-approved")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["node"]["id"] == "step-inspect-item"
+    assert body["node"]["id"] == "step-record-inspection-approved"
     assert body["facts"]
     for fact in body["facts"]:
         assert "edge_type" in fact
@@ -179,7 +200,7 @@ def test_get_evidence_returns_every_property_verbatim(client):
     # Stronger than the two checks above, and the reason this endpoint has no
     # narrow response model: whatever keys a node carries must all come back,
     # with their values untouched.
-    gold = json.loads(GOLD_GRAPH_PATH.read_text(encoding="utf-8"))
+    gold = json.loads(GOLD_TREE_PATH.read_text(encoding="utf-8"))
     for node in gold["nodes"]:
         if node["type"] != "Evidence":
             continue
@@ -194,12 +215,30 @@ def test_get_evidence_unknown_id_returns_json_404(client):
     assert response.json()["error"] == "no such node: 'node-does-not-exist'"
 
 
-def test_get_mermaid_returns_export_source(client):
-    response = client.get(f"{API}/mermaid")
+def test_get_projection_renders_the_tree_as_mermaid(client):
+    response = client.get(f"{API}/projections/mermaid")
 
     assert response.status_code == 200
     body = response.json()
-    assert "flowchart TD" in body["mermaid"]
+    assert body["format"] == "mermaid"
+    assert body["diagram"].startswith("flowchart TD")
+    assert 'step_open_rma["Open RMA"]' in body["diagram"]
+
+
+def test_get_projection_renders_one_steps_sequence(client):
+    response = client.get(f"{API}/projections/sequence/step-create-replacement-order")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["format"] == "sequence"
+    assert "role_ops->>system_order_mgmt: write Replacement order" in body["diagram"]
+
+
+def test_get_projection_sequence_of_a_non_step_returns_json_404(client):
+    response = client.get(f"{API}/projections/sequence/decision-customer-resolution")
+
+    assert response.status_code == 404
+    assert "decision-customer-resolution" in response.json()["error"]
 
 
 def test_graph_routes_are_read_only(client):
@@ -217,7 +256,8 @@ def test_graph_routes_are_read_only(client):
         f"{API}/graph",
         f"{API}/nodes/{{node_id}}",
         f"{API}/evidence/{{node_id}}",
-        f"{API}/mermaid",
+        f"{API}/projections/mermaid",
+        f"{API}/projections/sequence/{{step_id}}",
     }
     for path, method in graph_ops:
         assert method == "get", (path, method)

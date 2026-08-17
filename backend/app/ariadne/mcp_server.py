@@ -85,7 +85,7 @@ def build_server(store: GraphStore) -> FastMCP:
     @server.tool(
         description=(
             "One-hop neighbors of a node, optionally filtered by edge type "
-            "(e.g. 'triggers', 'owned_by') and/or direction ('out', 'in', "
+            "(e.g. 'then', 'performed_by') and/or direction ('out', 'in', "
             "'both', default 'both')."
         )
     )
@@ -112,7 +112,7 @@ def build_server(store: GraphStore) -> FastMCP:
 
     @server.tool(
         description=(
-            "Downstream closure over 'triggers'/'produces' edges from a "
+            "Downstream closure over 'then'/'writes' edges from a "
             "node -- 'what happens when X'. Each reached node comes with the "
             "edge and evidence that connects it."
         )

@@ -28,13 +28,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import type { GraphMode } from "./camera"
 import { useGraphPalette } from "./colors"
-import { sequenceRanks } from "./forces"
+import { sequenceRanks, treeLayout } from "./forces"
 import { GraphScene } from "./GraphScene"
 import { Legend, NODE_TYPE_ORDER, NodeTypeSwatch } from "./legend"
 import {
   ALL_PROCESSES,
   countByType,
   DEFAULT_HIDDEN_TYPES,
+  decisionDependencies,
   hideTypes,
   landscapeGraph,
   neighborhood,
@@ -170,7 +171,7 @@ export function GraphView() {
    *
    * 3D only. The flat view is a reading surface where every node being present
    * is the point; the sphere is a *structured* view where showing a Role as a
-   * peer of a ProcessStep was the thing that made it unreadable.
+   * peer of a Step was the thing that made it unreadable.
    */
   const spine = useMemo(
     () =>
@@ -187,6 +188,52 @@ export function GraphView() {
           .map((n) => n.id),
       ),
     [spine.nodes],
+  )
+
+  /**
+   * What the selected `Decision` cannot be made without (task 0068).
+   *
+   * Computed from the one `/api/v1/graph` response like every other view here,
+   * and pinned against `readiness.py` by a shared fixture -- see
+   * `model.test.ts`. The scene colours these nodes by class; the detail panel
+   * lists them.
+   */
+  const dependencies = useMemo(() => {
+    const node = selectedId
+      ? visible.nodes.find((candidate) => candidate.id === selectedId)
+      : undefined
+    if (node?.type !== "Decision") return null
+    return decisionDependencies(visible, node.id)
+  }, [visible, selectedId])
+
+  const elementClasses = useMemo(
+    () =>
+      new Map(
+        (dependencies?.elements ?? []).map((element) => [
+          element.element_id,
+          element.element_class,
+        ]),
+      ),
+    [dependencies],
+  )
+
+  /**
+   * Positions whose ancestry breaks the one-parent / no-cycle invariant.
+   *
+   * The layout may *rely* on the tree being a tree -- `validate` enforces it
+   * (task 0063) -- but a graph that breaks it still has to draw, and drawing
+   * it as though it were fine would be the quiet failure. So it is drawn as a
+   * spanning forest and the breakage is said out loud.
+   */
+  const treeViolations = useMemo(
+    () =>
+      mode === "3d"
+        ? treeLayout(
+            spine.nodes.filter((node) => SPINE_TYPES.has(node.type)),
+            spine.edges,
+          ).violations
+        : [],
+    [mode, spine.nodes, spine.edges],
   )
 
   const counts = useMemo(() => countByType(scoped.nodes), [scoped.nodes])
@@ -228,7 +275,7 @@ export function GraphView() {
    * moves the selection steadily from one pole to the other.
    *
    * It degrades correctly where there is no sequence to find -- the process
-   * landscape has no `triggers` edges at all -- because with no ranks to
+   * landscape has no `then` edges at all -- because with no ranks to
    * separate them it falls back to type, then label, which is what this did
    * before.
    *
@@ -448,6 +495,18 @@ export function GraphView() {
           {maximised ? "Restore" : "Maximise"}
         </Button>
 
+        {treeViolations.length > 0 && (
+          <span
+            data-testid="tree-violations"
+            data-count={treeViolations.length}
+            className="text-destructive text-sm"
+            title={treeViolations.slice(0, 10).join(", ")}
+          >
+            {treeViolations.length} position
+            {treeViolations.length === 1 ? "" : "s"} with broken ancestry
+          </span>
+        )}
+
         <span className="text-muted-foreground ml-auto text-sm tabular-nums">
           {spine.nodes.length} nodes / {spine.edges.length} edges
         </span>
@@ -509,6 +568,7 @@ export function GraphView() {
                     <button
                       type="button"
                       data-testid="node-list-item"
+                      data-node-type={node.type}
                       data-selected={node.id === selectedId}
                       data-related={
                         selectedId !== null &&
@@ -555,6 +615,7 @@ export function GraphView() {
               pinnedIds={pinned}
               spineIds={spineIds}
               anchors={spine.anchors ?? new Map()}
+              elementClasses={elementClasses}
               settled={settled}
               onSelect={onSelect}
               onSettledChange={setSettled}
@@ -636,6 +697,7 @@ export function GraphView() {
                 {selectedId ? (
                   <NodeDetail
                     nodeId={selectedId}
+                    dependencies={dependencies}
                     pinned={pinned.includes(selectedId)}
                     onSelect={onSelect}
                     onTogglePin={onTogglePin}

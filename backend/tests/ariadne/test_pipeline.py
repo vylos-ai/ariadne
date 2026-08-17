@@ -126,7 +126,7 @@ def test_custom_payload_is_respected(tmp_path):
             },
             {
                 "id": "step-invoice",
-                "type": "ProcessStep",
+                "type": "Step",
                 "properties": {"name": "Approve invoice"},
                 "evidence_ids": ["quote-1"],
             },
@@ -139,7 +139,7 @@ def test_custom_payload_is_respected(tmp_path):
         ],
         "edges": [
             {
-                "type": "owned_by",
+                "type": "performed_by",
                 "source": "step-invoice",
                 "target": "role-ap",
                 "evidence_ids": ["quote-1"],
@@ -151,14 +151,14 @@ def test_custom_payload_is_respected(tmp_path):
         source, output_dir, FakeExtractionProvider(payload)
     ).store
 
-    owned_by_edges = store.by_type(EdgeType.OWNED_BY)
-    assert len(owned_by_edges) == 1
+    performed_by_edges = store.by_type(EdgeType.PERFORMED_BY)
+    assert len(performed_by_edges) == 1
     # "quote-1" is namespaced per-source, so only its suffix survives verbatim
     provider_evidence_ids = [
-        e for e in owned_by_edges[0].evidence_ids if e.endswith("quote-1")
+        e for e in performed_by_edges[0].evidence_ids if e.endswith("quote-1")
     ]
     assert len(provider_evidence_ids) == 1  # provider's own evidence kept
-    assert len(owned_by_edges[0].evidence_ids) == 2  # + source evidence wired in
+    assert len(performed_by_edges[0].evidence_ids) == 2  # + source evidence wired in
 
 
 def test_multiple_sources_each_get_own_evidence_node(tmp_path):
@@ -321,7 +321,7 @@ def test_ids_are_namespaced_even_for_a_single_source(tmp_path):
 
     store = run_extraction_pipeline(source, output_dir, FakeExtractionProvider()).store
 
-    steps = store.by_type(NodeType.PROCESS_STEP)
+    steps = store.by_type(NodeType.STEP)
     assert steps
     # the provider emitted "step-1"; the stored id carries the source digest
     assert all(step.id.endswith("-step-1") and step.id != "step-1" for step in steps)
@@ -545,7 +545,7 @@ def _process_payload(process_name: str, step_name: str) -> dict:
             },
             {
                 "id": "step-1",
-                "type": "ProcessStep",
+                "type": "Step",
                 "properties": {"name": step_name},
                 "evidence_ids": ["ev-1"],
             },
@@ -564,19 +564,19 @@ def _process_payload(process_name: str, step_name: str) -> dict:
         ],
         "edges": [
             {
-                "type": "part_of",
-                "source": "step-1",
-                "target": "proc-1",
+                "type": "then",
+                "source": "proc-1",
+                "target": "step-1",
                 "evidence_ids": ["ev-1"],
             },
             {
-                "type": "owned_by",
+                "type": "performed_by",
                 "source": "step-1",
                 "target": "role-ops",
                 "evidence_ids": ["ev-1"],
             },
             {
-                "type": "requires",
+                "type": "uses",
                 "source": "step-1",
                 "target": "system-sap",
                 "evidence_ids": ["ev-1"],
@@ -624,9 +624,9 @@ def test_process_nodes_survive_namespacing_and_resolution_round_trip(tmp_path):
     assert processes[0].id.endswith("-proc-1")
     assert processes[0].id != "proc-1"  # namespaced by source digest
 
-    part_of = store.by_type(EdgeType.PART_OF)
-    assert len(part_of) == 1
-    assert part_of[0].target == processes[0].id
+    then_edges = store.by_type(EdgeType.THEN)
+    assert len(then_edges) == 1
+    assert then_edges[0].source == processes[0].id
     assert validate(store) == []
 
     resolved = resolve(store)
@@ -647,7 +647,8 @@ def test_two_documents_two_processes_share_one_role_and_one_system(tmp_path):
     }
     assert len(resolved.by_type(NodeType.ROLE)) == 1
     assert len(resolved.by_type(NodeType.SYSTEM)) == 1
-    # the shared role/system belong to both processes, not one copy each
-    part_of_targets = {e.target for e in resolved.by_type(EdgeType.PART_OF)}
-    assert part_of_targets == {p.id for p in processes}
+    # each process still roots its own step, and the shared role/system are
+    # reached from both rather than duplicated per process
+    then_sources = {e.source for e in resolved.by_type(EdgeType.THEN)}
+    assert then_sources == {p.id for p in processes}
     assert validate(resolved) == []

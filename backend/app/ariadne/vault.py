@@ -72,8 +72,12 @@ def render_index(store: GraphStore) -> str:
 
     Fully generated and deterministic, like node pages: identical graphs
     render byte-identical index files. The "needs attention" section surfaces
-    the same two signals the web UI does -- ``Exception`` nodes (the deviations
-    from the happy path) and nodes with no evidence backing them.
+    nodes with no evidence backing them.
+
+    It used to also list ``Exception`` nodes. That type is gone: a deviation
+    from the happy path is now an ordinary tree branch carrying
+    ``exceptional`` on its ``then`` edge (``docs/process-model.md`` §3), which
+    is a property of an edge and not of any node this index lists.
     """
     nodes = _sorted_nodes(store)
     lines = [
@@ -84,11 +88,6 @@ def render_index(store: GraphStore) -> str:
         "## Needs attention",
         "",
     ]
-
-    exceptions = [node for node in nodes if node.type == NodeType.EXCEPTION]
-    lines.append(f"### Exceptions ({len(exceptions)})")
-    lines.extend(_index_entry(node) for node in exceptions)
-    lines.append("")
 
     # Evidence nodes are the root of provenance -- they don't cite anything
     # themselves, so an empty evidence_ids list there is expected, not a gap.

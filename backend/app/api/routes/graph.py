@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from app.api.deps import GraphStoreDep
-from app.ariadne.export import to_mermaid
+from app.ariadne.export import to_mermaid, to_sequence
 from app.ariadne.labels import _node_label
 from app.ariadne.query import NeighborFact, describe
 from app.ariadne.schema import Node, NodeType, edge_to_dict
@@ -39,6 +39,9 @@ class GraphEdge(BaseModel):
     type: str
     source: str
     target: str
+    # A ``then`` edge carries its branch ``outcome`` and ``exceptional`` flag
+    # here; dropping them would make the two branches indistinguishable.
+    properties: dict[str, Any]
     evidence_ids: list[str]
 
 
@@ -46,6 +49,18 @@ class GraphPublic(BaseModel):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
     counts: dict[str, int]
+
+
+class ProjectionPublic(BaseModel):
+    """A rendered diagram. The graph is the source of truth; this is a view.
+
+    Text rather than a file: every projection is generated on demand from a
+    graph query (CLAUDE.md), so there is nothing to store and nothing to keep
+    in sync.
+    """
+
+    format: str
+    diagram: str
 
 
 class NeighborFactPublic(BaseModel):
@@ -70,10 +85,6 @@ class EvidencePublic(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: str
-
-
-class MermaidPublic(BaseModel):
-    mermaid: str
 
 
 def _node_to_dict(node: Node) -> dict[str, Any]:
@@ -127,6 +138,25 @@ def read_node(store: GraphStoreDep, node_id: str) -> Any:
     }
 
 
+@router.get("/projections/mermaid", response_model=ProjectionPublic)
+def read_mermaid(store: GraphStoreDep) -> Any:
+    """Render the control-flow tree as a mermaid flowchart."""
+    return {"format": "mermaid", "diagram": to_mermaid(store)}
+
+
+@router.get("/projections/sequence/{step_id}", response_model=ProjectionPublic)
+def read_sequence(store: GraphStoreDep, step_id: str) -> Any:
+    """Render one ``Step``'s data I/O as a mermaid sequence diagram."""
+    try:
+        diagram = to_sequence(store, step_id)
+    except KeyError:
+        return JSONResponse(
+            {"error": f"not a Step: {step_id!r}"},
+            status_code=404,
+        )
+    return {"format": "sequence", "diagram": diagram}
+
+
 @router.get("/evidence/{node_id}", response_model=EvidencePublic)
 def read_evidence(store: GraphStoreDep, node_id: str) -> Any:
     """Return a node's id plus all of its properties, verbatim."""
@@ -134,9 +164,3 @@ def read_evidence(store: GraphStoreDep, node_id: str) -> Any:
     if node is None:
         return _not_found(node_id)
     return {"id": node.id, **node.properties}
-
-
-@router.get("/mermaid", response_model=MermaidPublic)
-def read_mermaid(store: GraphStoreDep) -> Any:
-    """Render the process-flow projection of the graph as mermaid source."""
-    return {"mermaid": to_mermaid(store)}

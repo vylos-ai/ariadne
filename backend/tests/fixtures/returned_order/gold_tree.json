@@ -1,0 +1,1041 @@
+{
+  "nodes": [
+    {
+      "id": "evidence-email-customer-complaint",
+      "type": "Evidence",
+      "properties": {
+        "source": "email_customer_complaint.txt",
+        "summary": "Customer emails support about a wrong-size jacket; support (Dave) logs an RMA, sends a prepaid label, and explains the inspection and the final-sale-if-worn policy."
+      },
+      "evidence_ids": []
+    },
+    {
+      "id": "evidence-email-warehouse-escalation",
+      "type": "Evidence",
+      "properties": {
+        "source": "email_warehouse_escalation.txt",
+        "summary": "Warehouse (Priya) reports one passing and one failing inspection, records both in the Returns Tracker, and flags that she cannot trigger a reship herself and is unsure who sends the denial email."
+      },
+      "evidence_ids": []
+    },
+    {
+      "id": "evidence-interview-ops-lead",
+      "type": "Evidence",
+      "properties": {
+        "source": "interview_ops_lead.txt",
+        "summary": "Ops lead (Marcus) walks through the return flow end to end: RMA intake, manual label purchase, the two inspection criteria, the approve/deny split, the manual reship handoff, and the frequently forgotten denial email."
+      },
+      "evidence_ids": []
+    },
+    {
+      "id": "process-returned-order",
+      "type": "Process",
+      "properties": {
+        "name": "Handling a returned order",
+        "description": "End-to-end handling of a customer return: RMA intake, prepaid label, warehouse inspection, and the reship, refund or denial that follows."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-open-rma",
+      "type": "Step",
+      "properties": {
+        "name": "Open RMA",
+        "description": "Support logs the return as a new row in the Returns Tracker. Called 'opening an RMA'; the 'RMA sheet' is the same spreadsheet."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-send-shipping-label",
+      "type": "Step",
+      "properties": {
+        "name": "Send prepaid shipping label",
+        "description": "Someone buys a label through the carrier website by hand and forwards it to the customer. Named by the ops lead as an obvious automation candidate that is not automated."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "decision-item-passes-inspection",
+      "type": "Decision",
+      "properties": {
+        "name": "Does the returned item pass inspection?",
+        "description": "The ops lead is explicit that this is policy rather than judgement: tags on, unworn, undamaged. Written up as the 'final sale if worn' rule.",
+        "predicate": {
+          "op": "and",
+          "args": [
+            {
+              "op": "eq",
+              "left": {
+                "element": "data-tags-present"
+              },
+              "right": {
+                "const": true
+              }
+            },
+            {
+              "op": "eq",
+              "left": {
+                "element": "data-item-worn"
+              },
+              "right": {
+                "const": false
+              }
+            },
+            {
+              "op": "eq",
+              "left": {
+                "element": "data-item-damaged"
+              },
+              "right": {
+                "const": false
+              }
+            }
+          ]
+        }
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-record-inspection-approved",
+      "type": "Step",
+      "properties": {
+        "name": "Record inspection outcome as approved",
+        "description": "Warehouse sets the Returns Tracker row to 'Inspected - Approved' and records the chosen resolution."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-record-inspection-denied",
+      "type": "Step",
+      "properties": {
+        "name": "Record inspection outcome as denied",
+        "description": "Warehouse sets the Returns Tracker row to 'Inspected - Denied'. Same activity as the approved case, different branch and different value."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "decision-customer-resolution",
+      "type": "Decision",
+      "properties": {
+        "name": "Reship or refund?",
+        "description": "Determined by what the customer selected on the original return form, not decided at inspection time.",
+        "predicate": {
+          "op": "eq",
+          "left": {
+            "element": "data-customer-resolution-preference"
+          },
+          "right": {
+            "const": "reship"
+          }
+        }
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-create-replacement-order",
+      "type": "Step",
+      "properties": {
+        "name": "Create replacement order",
+        "description": "Ops creates a new order by hand in the Order Mgmt System. Warehouse cannot do this, so every reship waits on an ops handoff - reships sit for a day sometimes."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-process-refund",
+      "type": "Step",
+      "properties": {
+        "name": "Process refund",
+        "description": "Ops refunds the original order through the Order Mgmt System."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "step-send-denial-notification",
+      "type": "Step",
+      "properties": {
+        "name": "Send denial notification to customer",
+        "description": "Email explaining the return failed inspection under the final-sale policy. Not automated, no fixed owner, and the ops lead believes it is forgotten some of the time."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "activity-record-inspection-outcome",
+      "type": "Activity",
+      "properties": {
+        "name": "Record inspection outcome",
+        "description": "Updating the Returns Tracker row with the inspection result. Occupies two tree positions - the approved branch and the denied branch - and is one activity."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "role-customer",
+      "type": "Role",
+      "properties": {
+        "name": "Customer"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "id": "role-support",
+      "type": "Role",
+      "properties": {
+        "name": "Support",
+        "description": "Whoever is on support that week."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "role-warehouse",
+      "type": "Role",
+      "properties": {
+        "name": "Warehouse",
+        "description": "Priya, or whoever is covering warehouse that day."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "role-ops",
+      "type": "Role",
+      "properties": {
+        "name": "Ops",
+        "description": "Marcus (ops lead) or Dave."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "system-order-mgmt",
+      "type": "System",
+      "properties": {
+        "name": "Order Mgmt System",
+        "description": "The Shopify backend. Holds the original order; the RMA flow is not in it."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "system-returns-tracker",
+      "type": "System",
+      "properties": {
+        "name": "Returns Tracker",
+        "description": "Spreadsheet holding the return request rows. Also called the RMA sheet."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "system-carrier-website",
+      "type": "System",
+      "properties": {
+        "name": "Carrier website",
+        "description": "Where the prepaid label is bought, by hand."
+      },
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-order-number",
+      "type": "DataElement",
+      "properties": {
+        "name": "Order number"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "id": "data-original-order",
+      "type": "DataElement",
+      "properties": {
+        "name": "Original order"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-ordered-size",
+      "type": "DataElement",
+      "properties": {
+        "name": "Ordered size",
+        "description": "What the customer ordered, per the original order record."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "id": "data-received-size",
+      "type": "DataElement",
+      "properties": {
+        "name": "Received size",
+        "description": "What physically arrived. Known only because the customer said so - no system records what was picked, which is why nobody can say whether the mistake was ops or the warehouse."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "id": "data-customer-resolution-preference",
+      "type": "DataElement",
+      "properties": {
+        "name": "Customer resolution preference",
+        "description": "Reship or refund, chosen by the customer on the return form."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-rma-record",
+      "type": "DataElement",
+      "properties": {
+        "name": "RMA record"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-shipping-label",
+      "type": "DataElement",
+      "properties": {
+        "name": "Prepaid shipping label"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-tags-present",
+      "type": "DataElement",
+      "properties": {
+        "name": "Tags still attached",
+        "description": "Observed by hand at the warehouse. No system holds it."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-item-worn",
+      "type": "DataElement",
+      "properties": {
+        "name": "Item shows signs of wear",
+        "description": "Observed by hand at the warehouse - deodorant marks, smell. No system holds it."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-item-damaged",
+      "type": "DataElement",
+      "properties": {
+        "name": "Item is damaged",
+        "description": "Observed by hand at the warehouse. No system holds it."
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-inspection-outcome",
+      "type": "DataElement",
+      "properties": {
+        "name": "Inspection outcome",
+        "description": "Approved or Denied, written to the Returns Tracker."
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-replacement-order",
+      "type": "DataElement",
+      "properties": {
+        "name": "Replacement order"
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-refund",
+      "type": "DataElement",
+      "properties": {
+        "name": "Refund"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "id": "data-denial-reason",
+      "type": "DataElement",
+      "properties": {
+        "name": "Denial reason",
+        "description": "The explanation owed to the customer when a return fails inspection."
+      },
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "type": "then",
+      "source": "process-returned-order",
+      "target": "step-open-rma",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "step-open-rma",
+      "target": "step-send-shipping-label",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "step-send-shipping-label",
+      "target": "decision-item-passes-inspection",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "decision-item-passes-inspection",
+      "target": "step-record-inspection-approved",
+      "properties": {
+        "outcome": "pass"
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "decision-item-passes-inspection",
+      "target": "step-record-inspection-denied",
+      "properties": {
+        "outcome": "fail",
+        "exceptional": true
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "step-record-inspection-approved",
+      "target": "decision-customer-resolution",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "decision-customer-resolution",
+      "target": "step-create-replacement-order",
+      "properties": {
+        "outcome": "reship"
+      },
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "decision-customer-resolution",
+      "target": "step-process-refund",
+      "properties": {
+        "outcome": "refund"
+      },
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "then",
+      "source": "step-record-inspection-denied",
+      "target": "step-send-denial-notification",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "instance_of",
+      "source": "step-record-inspection-approved",
+      "target": "activity-record-inspection-outcome",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "instance_of",
+      "source": "step-record-inspection-denied",
+      "target": "activity-record-inspection-outcome",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-open-rma",
+      "target": "role-support",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-send-shipping-label",
+      "target": "role-support",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-record-inspection-approved",
+      "target": "role-warehouse",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-record-inspection-denied",
+      "target": "role-warehouse",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-create-replacement-order",
+      "target": "role-ops",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-process-refund",
+      "target": "role-ops",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "performed_by",
+      "source": "step-send-denial-notification",
+      "target": "role-ops",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-open-rma",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-send-shipping-label",
+      "target": "system-carrier-website",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-record-inspection-approved",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-record-inspection-denied",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-create-replacement-order",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "uses",
+      "source": "step-process-refund",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-open-rma",
+      "target": "data-order-number",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-open-rma",
+      "target": "data-received-size",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-open-rma",
+      "target": "data-customer-resolution-preference",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "decision-item-passes-inspection",
+      "target": "data-tags-present",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "decision-item-passes-inspection",
+      "target": "data-item-worn",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "decision-item-passes-inspection",
+      "target": "data-item-damaged",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "decision-customer-resolution",
+      "target": "data-customer-resolution-preference",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-create-replacement-order",
+      "target": "data-original-order",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-create-replacement-order",
+      "target": "data-ordered-size",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-process-refund",
+      "target": "data-original-order",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "reads",
+      "source": "step-send-denial-notification",
+      "target": "data-denial-reason",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-open-rma",
+      "target": "data-rma-record",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-send-shipping-label",
+      "target": "data-shipping-label",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-record-inspection-approved",
+      "target": "data-inspection-outcome",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-record-inspection-denied",
+      "target": "data-inspection-outcome",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-create-replacement-order",
+      "target": "data-replacement-order",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "writes",
+      "source": "step-process-refund",
+      "target": "data-refund",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-inspection-outcome",
+      "target": "data-tags-present",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-inspection-outcome",
+      "target": "data-item-worn",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-inspection-outcome",
+      "target": "data-item-damaged",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-original-order",
+      "target": "data-order-number",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-ordered-size",
+      "target": "data-original-order",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "derived_from",
+      "source": "data-denial-reason",
+      "target": "data-inspection-outcome",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-order-number",
+      "target": "role-customer",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-order-number",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-original-order",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-received-size",
+      "target": "role-customer",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-customer-resolution-preference",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-rma-record",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-shipping-label",
+      "target": "system-carrier-website",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-tags-present",
+      "target": "role-warehouse",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-item-worn",
+      "target": "role-warehouse",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-item-damaged",
+      "target": "role-warehouse",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-customer-complaint",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-inspection-outcome",
+      "target": "system-returns-tracker",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-replacement-order",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-email-warehouse-escalation",
+        "evidence-interview-ops-lead"
+      ]
+    },
+    {
+      "type": "sourced_from",
+      "source": "data-refund",
+      "target": "system-order-mgmt",
+      "properties": {},
+      "evidence_ids": [
+        "evidence-interview-ops-lead"
+      ]
+    }
+  ]
+}

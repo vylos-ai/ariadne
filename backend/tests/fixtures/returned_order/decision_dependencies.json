@@ -1,0 +1,55 @@
+{
+  "about": [
+    "What each Decision in gold_tree.json depends on: the DataElements its",
+    "predicate reads, where their derived_from/sourced_from chains terminate,",
+    "and the automation verdict that follows (docs/process-model.md §6).",
+    "",
+    "Hand-derived from gold_tree.json and the three source transcripts (task",
+    "0062), so it is the specification rather than a snapshot of any code.",
+    "",
+    "Read from BOTH sides, deliberately (task 0068). backend's",
+    "tests/ariadne/test_readiness.py asserts readiness() reports exactly this;",
+    "frontend's model.test.ts asserts the 3D drill-down surfaces exactly these",
+    "ids. The view and the readiness report cannot disagree without one of the",
+    "two suites going red, which is stronger than checking each against its own",
+    "expectations and trusting them to have meant the same thing."
+  ],
+  "decisions": [
+    {
+      "decision_id": "decision-customer-resolution",
+      "verdict": "automatable",
+      "elements": [
+        {
+          "element_id": "data-customer-resolution-preference",
+          "element_class": "system-backed",
+          "systems": ["system-returns-tracker"],
+          "roles": []
+        }
+      ]
+    },
+    {
+      "decision_id": "decision-item-passes-inspection",
+      "verdict": "blocked",
+      "elements": [
+        {
+          "element_id": "data-tags-present",
+          "element_class": "human-only",
+          "systems": [],
+          "roles": ["role-warehouse"]
+        },
+        {
+          "element_id": "data-item-worn",
+          "element_class": "human-only",
+          "systems": [],
+          "roles": ["role-warehouse"]
+        },
+        {
+          "element_id": "data-item-damaged",
+          "element_class": "human-only",
+          "systems": [],
+          "roles": ["role-warehouse"]
+        }
+      ]
+    }
+  ]
+}

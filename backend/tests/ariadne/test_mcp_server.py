@@ -14,14 +14,14 @@ from app.ariadne.graph_store import InMemoryGraphStore, load_graph
 from app.ariadne.mcp_server import build_server
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 
 EXPECTED_TOOL_NAMES = {"find_nodes", "describe", "walk", "path", "what_happens"}
 
 
 def _gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_TREE_PATH)
     return store
 
 
@@ -52,20 +52,22 @@ def test_find_nodes_tool_returns_scored_matches():
 def test_describe_tool_includes_facts_with_evidence():
     server = build_server(_gold_store())
 
-    result = _tools_by_name(server)["describe"].fn(node_id="step-inspect-item")
+    result = _tools_by_name(server)["describe"].fn(
+        node_id="step-record-inspection-approved"
+    )
 
-    assert result["node"]["id"] == "step-inspect-item"
+    assert result["node"]["id"] == "step-record-inspection-approved"
     assert result["facts"]
     for fact in result["facts"]:
         assert fact["evidence_ids"]
 
-    owner_facts = [f for f in result["facts"] if f["edge_type"] == "owned_by"]
-    assert len(owner_facts) == 1
-    assert owner_facts[0]["neighbor"]["id"] == "role-warehouse"
+    performer_facts = [f for f in result["facts"] if f["edge_type"] == "performed_by"]
+    assert len(performer_facts) == 1
+    assert performer_facts[0]["neighbor"]["id"] == "role-warehouse"
 
-    trigger_facts = [f for f in result["facts"] if f["edge_type"] == "triggers"]
-    assert trigger_facts
-    assert all(f["evidence_ids"] for f in trigger_facts)
+    then_facts = [f for f in result["facts"] if f["edge_type"] == "then"]
+    assert then_facts
+    assert all(f["evidence_ids"] for f in then_facts)
 
 
 def test_describe_tool_unknown_id_returns_empty_result():
@@ -81,7 +83,7 @@ def test_walk_tool_filters_by_direction():
     server = build_server(_gold_store())
 
     result = _tools_by_name(server)["walk"].fn(
-        node_id="step-send-label", direction="in"
+        node_id="step-send-shipping-label", direction="in"
     )
 
     assert len(result["facts"]) == 1
@@ -93,11 +95,11 @@ def test_walk_tool_filters_by_edge_type():
     server = build_server(_gold_store())
 
     result = _tools_by_name(server)["walk"].fn(
-        node_id="step-open-rma", edge_type="produces", direction="out"
+        node_id="step-open-rma", edge_type="writes", direction="out"
     )
 
     assert len(result["facts"]) == 1
-    assert result["facts"][0]["neighbor"]["id"] == "data-return-request"
+    assert result["facts"][0]["neighbor"]["id"] == "data-rma-record"
 
 
 def test_walk_tool_unknown_id_returns_empty():
@@ -139,7 +141,7 @@ def test_what_happens_tool_follows_downstream_closure():
     result = _tools_by_name(server)["what_happens"].fn(node_id="step-open-rma")
 
     reached_ids = {f["neighbor"]["id"] for f in result["facts"]}
-    assert "step-inspect-item" in reached_ids
+    assert "decision-item-passes-inspection" in reached_ids
     assert all(f["evidence_ids"] for f in result["facts"])
 
 
@@ -161,7 +163,7 @@ def test_cli_mcp_subcommand_builds_and_runs_server(monkeypatch):
 
     monkeypatch.setattr("mcp.server.fastmcp.FastMCP.run", fake_run)
 
-    exit_code = cli.main(["mcp", str(GOLD_GRAPH_PATH)])
+    exit_code = cli.main(["mcp", str(GOLD_TREE_PATH)])
 
     assert exit_code == 0
     assert ran.get("called") is True

@@ -34,7 +34,7 @@ def _no_live_model_requests():
 def _step(node_id: str, name: str, evidence_ids: list[str] | None = None) -> Node:
     return Node(
         id=node_id,
-        type=NodeType.PROCESS_STEP,
+        type=NodeType.STEP,
         properties={"name": name},
         evidence_ids=evidence_ids or [],
     )
@@ -51,7 +51,7 @@ def test_resolve_merges_nodes_with_fuzzy_matching_labels():
 
     resolved = resolve(store)
 
-    process_steps = resolved.by_type(NodeType.PROCESS_STEP)
+    process_steps = resolved.by_type(NodeType.STEP)
     assert len(process_steps) == 1
     assert process_steps[0].id == "a-step"
 
@@ -65,7 +65,7 @@ def test_resolve_does_not_merge_across_different_node_types():
 
     resolved = resolve(store)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(resolved.by_type(NodeType.STEP)) == 1
     assert len(resolved.by_type(NodeType.SYSTEM)) == 1
 
 
@@ -95,12 +95,12 @@ def test_resolve_merges_properties_first_non_empty_wins_and_records_aliases():
     store.add_node(
         Node(
             id="b-step",
-            type=NodeType.PROCESS_STEP,
+            type=NodeType.STEP,
             properties={"name": "open rma", "owner": "Alice"},
         )
     )
     store.add_node(
-        Node(id="a-step", type=NodeType.PROCESS_STEP, properties={"name": "Open RMA"})
+        Node(id="a-step", type=NodeType.STEP, properties={"name": "Open RMA"})
     )
 
     resolved = resolve(store)
@@ -118,7 +118,7 @@ def test_resolve_rewrites_edges_to_canonical_ids_and_dedupes():
     store.add_node(_step("c-step", "Inspect"))
     store.add_edge(
         Edge(
-            type=EdgeType.TRIGGERS,
+            type=EdgeType.THEN,
             source="a-step",
             target="c-step",
             evidence_ids=["ev-1"],
@@ -126,7 +126,7 @@ def test_resolve_rewrites_edges_to_canonical_ids_and_dedupes():
     )
     store.add_edge(
         Edge(
-            type=EdgeType.TRIGGERS,
+            type=EdgeType.THEN,
             source="b-step",
             target="c-step",
             evidence_ids=["ev-2"],
@@ -135,7 +135,7 @@ def test_resolve_rewrites_edges_to_canonical_ids_and_dedupes():
 
     resolved = resolve(store)
 
-    edges = resolved.by_type(EdgeType.TRIGGERS)
+    edges = resolved.by_type(EdgeType.THEN)
     assert len(edges) == 1
     edge = edges[0]
     assert edge.source == "a-step"
@@ -150,7 +150,7 @@ def test_resolve_does_not_mutate_input_store():
 
     resolve(store)
 
-    assert len(store.by_type(NodeType.PROCESS_STEP)) == 2
+    assert len(store.by_type(NodeType.STEP)) == 2
 
 
 def test_resolve_is_deterministic(tmp_path):
@@ -160,7 +160,7 @@ def test_resolve_is_deterministic(tmp_path):
     store.add_node(_step("c-step", "Inspect", evidence_ids=["ev-1"]))
     store.add_edge(
         Edge(
-            type=EdgeType.TRIGGERS,
+            type=EdgeType.THEN,
             source="b-step",
             target="c-step",
             evidence_ids=["ev-1"],
@@ -168,7 +168,7 @@ def test_resolve_is_deterministic(tmp_path):
     )
     store.add_edge(
         Edge(
-            type=EdgeType.TRIGGERS,
+            type=EdgeType.THEN,
             source="a-step",
             target="c-step",
             evidence_ids=["ev-2"],
@@ -194,7 +194,7 @@ def test_resolve_above_threshold_pair_never_consults_adjudicator():
 
     resolved = resolve(store, adjudicator=ExplodingAdjudicator())
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(resolved.by_type(NodeType.STEP)) == 1
 
 
 def test_resolve_band_pair_merged_when_adjudicator_affirms():
@@ -205,7 +205,7 @@ def test_resolve_band_pair_merged_when_adjudicator_affirms():
 
     resolved = resolve(store, adjudicator=adjudicator)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(resolved.by_type(NodeType.STEP)) == 1
 
 
 def test_resolve_band_pair_kept_separate_when_adjudicator_denies():
@@ -216,7 +216,7 @@ def test_resolve_band_pair_kept_separate_when_adjudicator_denies():
 
     resolved = resolve(store, adjudicator=adjudicator)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 2
+    assert len(resolved.by_type(NodeType.STEP)) == 2
 
 
 def test_resolve_band_pair_unmerged_when_no_adjudicator_given():
@@ -226,31 +226,33 @@ def test_resolve_band_pair_unmerged_when_no_adjudicator_given():
 
     resolved = resolve(store)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 2
+    assert len(resolved.by_type(NodeType.STEP)) == 2
 
 
 def test_resolve_output_passes_validation():
+    # Two duplicate positions both leading to the same next step: before the
+    # merge c-step has two parents, after it exactly one. Validation now
+    # includes the tree invariants, so this asserts more than it used to.
     store = InMemoryGraphStore()
     store.add_node(_evidence("evidence-1"))
+    store.add_node(_process("p-proc", "Handling a returned order"))
     store.add_node(_step("a-step", "Open RMA", evidence_ids=["evidence-1"]))
     store.add_node(_step("b-step", "open rma", evidence_ids=["evidence-1"]))
     store.add_node(_step("c-step", "Inspect", evidence_ids=["evidence-1"]))
-    store.add_edge(
-        Edge(
-            type=EdgeType.TRIGGERS,
-            source="a-step",
-            target="c-step",
-            evidence_ids=["evidence-1"],
+    for source, target in (
+        ("p-proc", "a-step"),
+        ("p-proc", "b-step"),
+        ("a-step", "c-step"),
+        ("b-step", "c-step"),
+    ):
+        store.add_edge(
+            Edge(
+                type=EdgeType.THEN,
+                source=source,
+                target=target,
+                evidence_ids=["evidence-1"],
+            )
         )
-    )
-    store.add_edge(
-        Edge(
-            type=EdgeType.TRIGGERS,
-            source="b-step",
-            target="c-step",
-            evidence_ids=["evidence-1"],
-        )
-    )
 
     resolved = resolve(store)
 
@@ -267,7 +269,7 @@ def test_pydanticai_adjudicator_true_verdict_merges_band_pair():
 
     resolved = resolve(store, adjudicator=adjudicator)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(resolved.by_type(NodeType.STEP)) == 1
 
 
 def test_pydanticai_adjudicator_false_verdict_keeps_band_pair_separate():
@@ -282,7 +284,7 @@ def test_pydanticai_adjudicator_false_verdict_keeps_band_pair_separate():
 
     resolved = resolve(store, adjudicator=adjudicator)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 2
+    assert len(resolved.by_type(NodeType.STEP)) == 2
 
 
 def test_pydanticai_adjudicator_not_consulted_below_ambiguity_floor():
@@ -300,7 +302,7 @@ def test_pydanticai_adjudicator_not_consulted_below_ambiguity_floor():
     resolved = resolve(store, adjudicator=adjudicator)
 
     assert not calls
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 2
+    assert len(resolved.by_type(NodeType.STEP)) == 2
 
 
 def test_pydanticai_adjudicator_not_consulted_at_or_above_auto_merge_threshold():
@@ -315,7 +317,7 @@ def test_pydanticai_adjudicator_not_consulted_at_or_above_auto_merge_threshold()
 
     resolved = resolve(store, adjudicator=adjudicator)
 
-    assert len(resolved.by_type(NodeType.PROCESS_STEP)) == 1
+    assert len(resolved.by_type(NodeType.STEP)) == 1
 
 
 def _process(node_id: str, name: str, evidence_ids: list[str] | None = None) -> Node:
@@ -354,7 +356,10 @@ def test_resolve_merges_wording_apart_processes_when_adjudicator_affirms():
     assert len(resolved.by_type(NodeType.PROCESS)) == 1
 
 
-def test_resolve_retargets_part_of_edges_from_both_merged_processes():
+def test_resolve_retargets_tree_edges_from_both_merged_processes():
+    # Two extractions of the same process, each rooting its own steps. After
+    # the merge every ``then`` edge hangs off the surviving root, and the
+    # duplicate root-to-step edge folds into one carrying both evidence ids.
     store = InMemoryGraphStore()
     store.add_node(_process("a-proc", "Returned order handling"))
     store.add_node(_process("b-proc", "returned order handling"))
@@ -362,30 +367,63 @@ def test_resolve_retargets_part_of_edges_from_both_merged_processes():
     store.add_node(_step("c-step", "Inspect"))
     for evidence_id in ("ev-1", "ev-2", "ev-3"):
         store.add_node(_evidence(evidence_id, f"{evidence_id}.txt"))
-    for step, process, evidence in (
-        ("a-step", "a-proc", "ev-1"),
-        ("a-step", "b-proc", "ev-2"),
-        ("c-step", "b-proc", "ev-3"),
+    for process, step, evidence in (
+        ("a-proc", "a-step", "ev-1"),
+        ("b-proc", "a-step", "ev-2"),
+        ("b-proc", "c-step", "ev-3"),
     ):
         store.add_edge(
             Edge(
-                type=EdgeType.PART_OF,
-                source=step,
-                target=process,
+                type=EdgeType.THEN,
+                source=process,
+                target=step,
                 evidence_ids=[evidence],
             )
         )
 
     resolved = resolve(store)
 
-    edges = resolved.by_type(EdgeType.PART_OF)
+    edges = resolved.by_type(EdgeType.THEN)
     assert {(e.source, e.target) for e in edges} == {
-        ("a-step", "a-proc"),
-        ("c-step", "a-proc"),
+        ("a-proc", "a-step"),
+        ("a-proc", "c-step"),
     }
-    retargeted = [e for e in edges if e.source == "a-step"][0]
+    retargeted = [e for e in edges if e.target == "a-step"][0]
     assert retargeted.evidence_ids == ["ev-1", "ev-2"]
     assert validate(resolved) == []
+
+
+def test_resolve_keeps_the_branch_outcome_on_a_merged_then_edge():
+    # ``then`` properties are the only thing distinguishing two branches out
+    # of one Decision; a merge that dropped them would silently erase which
+    # branch is which.
+    store = InMemoryGraphStore()
+    store.add_node(_evidence("ev-1"))
+    store.add_node(
+        Node(
+            id="d-decision",
+            type=NodeType.DECISION,
+            properties={"name": "Passes inspection?"},
+            evidence_ids=["ev-1"],
+        )
+    )
+    store.add_node(_step("z-step", "Record outcome", evidence_ids=["ev-1"]))
+    store.add_node(_step("a-step", "record outcome", evidence_ids=["ev-1"]))
+    store.add_edge(
+        Edge(
+            type=EdgeType.THEN,
+            source="d-decision",
+            target="z-step",
+            properties={"outcome": "pass"},
+            evidence_ids=["ev-1"],
+        )
+    )
+
+    resolved = resolve(store)
+
+    assert [e.properties for e in resolved.by_type(EdgeType.THEN)] == [
+        {"outcome": "pass"}
+    ]
 
 
 def test_resolve_keeps_two_distinct_processes_sharing_a_role_and_a_system():
@@ -422,7 +460,7 @@ def test_ambiguity_floor_is_unchanged():
 
 
 def _unlabelled_step(node_id: str, properties: dict) -> Node:
-    return Node(id=node_id, type=NodeType.PROCESS_STEP, properties=properties)
+    return Node(id=node_id, type=NodeType.STEP, properties=properties)
 
 
 def test_resolve_never_merges_two_steps_that_both_lack_a_label():
@@ -437,7 +475,7 @@ def test_resolve_never_merges_two_steps_that_both_lack_a_label():
 
     resolved = resolve(store)
 
-    steps = sorted(resolved.by_type(NodeType.PROCESS_STEP), key=lambda n: n.id)
+    steps = sorted(resolved.by_type(NodeType.STEP), key=lambda n: n.id)
     assert [node.id for node in steps] == ["a-step", "b-step"]
     # Properties must not have been union-merged across the two steps.
     assert steps[0].properties == {"description": "Customer calls the hotline"}

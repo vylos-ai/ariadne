@@ -3,7 +3,7 @@
 import type { CancelablePromise } from './core/CancelablePromise';
 import { OpenAPI } from './core/OpenAPI';
 import { request as __request } from './core/request';
-import type { GraphReadGraphResponse, GraphReadNodeData, GraphReadNodeResponse, GraphReadEvidenceData, GraphReadEvidenceResponse, GraphReadMermaidResponse, LoginLoginAccessTokenData, LoginLoginAccessTokenResponse, LoginTestTokenResponse, LoginRecoverPasswordData, LoginRecoverPasswordResponse, LoginResetPasswordData, LoginResetPasswordResponse, LoginRecoverPasswordHtmlContentData, LoginRecoverPasswordHtmlContentResponse, PrivateCreateUserData, PrivateCreateUserResponse, UsersReadUsersData, UsersReadUsersResponse, UsersCreateUserData, UsersCreateUserResponse, UsersReadUserMeResponse, UsersDeleteUserMeResponse, UsersUpdateUserMeData, UsersUpdateUserMeResponse, UsersUpdatePasswordMeData, UsersUpdatePasswordMeResponse, UsersRegisterUserData, UsersRegisterUserResponse, UsersReadUserByIdData, UsersReadUserByIdResponse, UsersUpdateUserData, UsersUpdateUserResponse, UsersDeleteUserData, UsersDeleteUserResponse, UtilsTestEmailData, UtilsTestEmailResponse, UtilsHealthCheckResponse } from './types.gen';
+import type { GraphReadGraphResponse, GraphReadNodeData, GraphReadNodeResponse, GraphReadMermaidResponse, GraphReadSequenceData, GraphReadSequenceResponse, GraphReadEvidenceData, GraphReadEvidenceResponse, LoginLoginAccessTokenData, LoginLoginAccessTokenResponse, LoginTestTokenResponse, LoginRecoverPasswordData, LoginRecoverPasswordResponse, LoginResetPasswordData, LoginResetPasswordResponse, LoginRecoverPasswordHtmlContentData, LoginRecoverPasswordHtmlContentResponse, PrivateCreateUserData, PrivateCreateUserResponse, UsersReadUsersData, UsersReadUsersResponse, UsersCreateUserData, UsersCreateUserResponse, UsersReadUserMeResponse, UsersDeleteUserMeResponse, UsersUpdateUserMeData, UsersUpdateUserMeResponse, UsersUpdatePasswordMeData, UsersUpdatePasswordMeResponse, UsersRegisterUserData, UsersRegisterUserResponse, UsersReadUserByIdData, UsersReadUserByIdResponse, UsersUpdateUserData, UsersUpdateUserResponse, UsersDeleteUserData, UsersDeleteUserResponse, UtilsTestEmailData, UtilsTestEmailResponse, UtilsHealthCheckResponse } from './types.gen';
 
 export class GraphService {
     /**
@@ -41,6 +41,40 @@ export class GraphService {
     }
     
     /**
+     * Read Mermaid
+     * Render the control-flow tree as a mermaid flowchart.
+     * @returns ProjectionPublic Successful Response
+     * @throws ApiError
+     */
+    public static readMermaid(): CancelablePromise<GraphReadMermaidResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/v1/projections/mermaid'
+        });
+    }
+    
+    /**
+     * Read Sequence
+     * Render one ``Step``'s data I/O as a mermaid sequence diagram.
+     * @param data The data for the request.
+     * @param data.stepId
+     * @returns ProjectionPublic Successful Response
+     * @throws ApiError
+     */
+    public static readSequence(data: GraphReadSequenceData): CancelablePromise<GraphReadSequenceResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/v1/projections/sequence/{step_id}',
+            path: {
+                step_id: data.stepId
+            },
+            errors: {
+                422: 'Validation Error'
+            }
+        });
+    }
+    
+    /**
      * Read Evidence
      * Return a node's id plus all of its properties, verbatim.
      * @param data The data for the request.
@@ -58,19 +92,6 @@ export class GraphService {
             errors: {
                 422: 'Validation Error'
             }
-        });
-    }
-    
-    /**
-     * Read Mermaid
-     * Render the process-flow projection of the graph as mermaid source.
-     * @returns MermaidPublic Successful Response
-     * @throws ApiError
-     */
-    public static readMermaid(): CancelablePromise<GraphReadMermaidResponse> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/v1/mermaid'
         });
     }
 }

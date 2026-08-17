@@ -1,6 +1,6 @@
 """Tests for the query/traversal layer (Phase 3): find/describe/walk/path/what_happens.
 
-Run against the Phase 0 gold graph (returned-order process). Every returned
+Run against the Phase 0 gold tree (returned-order process). Every returned
 fact must carry the evidence ids grounding it -- see CLAUDE.md's trust
 boundary -- and unknown ids / no-path cases must return empty results, never
 raise.
@@ -13,12 +13,12 @@ from app.ariadne.query import describe, find_nodes, path, walk, what_happens
 from app.ariadne.schema import EdgeType
 
 FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "returned_order"
-GOLD_GRAPH_PATH = FIXTURE_DIR / "gold_graph.json"
+GOLD_TREE_PATH = FIXTURE_DIR / "gold_tree.json"
 
 
 def _gold_store() -> InMemoryGraphStore:
     store = InMemoryGraphStore()
-    load_graph(store, GOLD_GRAPH_PATH)
+    load_graph(store, GOLD_TREE_PATH)
     return store
 
 
@@ -43,19 +43,19 @@ def test_find_nodes_unrelated_text_returns_empty():
 def test_describe_returns_node_and_incident_edges_with_evidence():
     store = _gold_store()
 
-    node, facts = describe(store, "step-inspect-item")
+    node, facts = describe(store, "step-record-inspection-approved")
 
     assert node is not None
-    assert node.id == "step-inspect-item"
+    assert node.id == "step-record-inspection-approved"
     assert facts
     for fact in facts:
         assert fact.evidence_ids
         assert fact.neighbor_label
 
-    owner_facts = [f for f in facts if f.edge.type == EdgeType.OWNED_BY]
-    assert len(owner_facts) == 1
-    assert owner_facts[0].neighbor.id == "role-warehouse"
-    assert owner_facts[0].neighbor_label == "Warehouse"
+    performer_facts = [f for f in facts if f.edge.type == EdgeType.PERFORMED_BY]
+    assert len(performer_facts) == 1
+    assert performer_facts[0].neighbor.id == "role-warehouse"
+    assert performer_facts[0].neighbor_label == "Warehouse"
 
 
 def test_describe_unknown_node_returns_empty_result():
@@ -76,28 +76,28 @@ def test_walk_out_direction_returns_only_outgoing_edges():
     assert all(f.edge.source == "step-open-rma" for f in facts)
     assert all(f.evidence_ids for f in facts)
     neighbor_ids = {f.neighbor.id for f in facts}
-    assert "step-send-label" in neighbor_ids
-    assert "data-return-request" in neighbor_ids
-    assert "role-support" in neighbor_ids
+    assert "step-send-shipping-label" in neighbor_ids  # then
+    assert "data-rma-record" in neighbor_ids  # writes
+    assert "role-support" in neighbor_ids  # performed_by
 
 
 def test_walk_in_direction_returns_only_incoming_edges():
     store = _gold_store()
 
-    facts = walk(store, "step-send-label", direction="in")
+    facts = walk(store, "step-send-shipping-label", direction="in")
 
     assert len(facts) == 1
     assert facts[0].neighbor.id == "step-open-rma"
-    assert facts[0].edge.type == EdgeType.TRIGGERS
+    assert facts[0].edge.type == EdgeType.THEN
 
 
 def test_walk_filters_by_edge_type():
     store = _gold_store()
 
-    facts = walk(store, "step-open-rma", edge_type=EdgeType.PRODUCES, direction="out")
+    facts = walk(store, "step-open-rma", edge_type=EdgeType.WRITES, direction="out")
 
     assert len(facts) == 1
-    assert facts[0].neighbor.id == "data-return-request"
+    assert facts[0].neighbor.id == "data-rma-record"
 
 
 def test_walk_unknown_node_returns_empty():
@@ -137,20 +137,24 @@ def test_path_no_path_returns_empty():
     assert result.edges == []
 
 
-def test_what_happens_follows_triggers_and_produces_downstream():
+def test_what_happens_follows_then_and_writes_downstream():
     store = _gold_store()
 
     facts = what_happens(store, "step-open-rma")
 
     reached_ids = {f.neighbor.id for f in facts}
-    assert "step-send-label" in reached_ids
-    assert "step-inspect-item" in reached_ids
+    # down the tree, through a decision and into both branches
+    assert "step-send-shipping-label" in reached_ids
+    assert "decision-item-passes-inspection" in reached_ids
     assert "step-process-refund" in reached_ids
-    assert "step-create-reship-order" in reached_ids
-    assert "exception-manual-reship-handoff" in reached_ids
-    # requires/owned_by edges are not part of the downstream trigger/produce
-    # closure -- role-support (owned_by) should not be reached this way.
+    assert "step-create-replacement-order" in reached_ids
+    assert "step-send-denial-notification" in reached_ids
+    # data a step writes is downstream of it
+    assert "data-rma-record" in reached_ids
+    # performed_by/uses/reads are not part of the closure: who does a step is
+    # not something the step leads to.
     assert "role-support" not in reached_ids
+    assert "system-returns-tracker" not in reached_ids
     assert all(f.evidence_ids for f in facts)
 
 

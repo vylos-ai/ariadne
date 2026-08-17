@@ -2,207 +2,324 @@ import { forceLink, forceX, forceY, forceZ } from "d3-force-3d"
 
 import type { GraphEdge, GraphNode } from "@/client"
 
+import { edgeKey } from "./model"
+
 /**
- * Layout forces for the 3D graph.
+ * Layout for the 3D graph: a Reingold-Tilford tree on a plane, with the data
+ * DAG extruded off it (task 0068).
  *
- * **Why this file exists.** `GraphScene` configured no d3 forces at all -- no
- * `d3Force`, no `d3AlphaDecay`, no collision. The layout was d3-force-3d's stock
- * defaults (charge -30, link distance 30) and nodes were free to sit on top of
- * one another, which is the whole reason the view read as a hairball. Nothing
- * here replaces a previous choice; it configures what was never configured.
+ * **The shape, and why it is this one.** `docs/process-model.md` §1 says
+ * control flow is a strict tree and data is a DAG; §9 resolves what the third
+ * spatial axis is *for*. So: the tree is drawn planar, by the algorithm whose
+ * whole purpose is drawing a tree in a plane, and the `DataElement` /
+ * `Activity` / `Role` / `System` sub-graph hangs off that plane, one ring per
+ * derivation hop. Before this, the along-axis carried sequence and *both*
+ * cross-axes carried branching, which left the third dimension with nothing to
+ * say -- the gold tree's forks are all two-way, so the "3D" spine measured a
+ * depth spread of 7.5e-7.
  *
- * Kept free of React and three on purpose: a force is a plain function over
- * node objects, so every recipe below is testable without a canvas.
+ * **Reingold-Tilford, not a fan.** The previous layout spread each depth's
+ * members evenly around a circle of radius `BRANCH_RADIUS * sqrt(size/2)` and
+ * hoped. That has no idea how wide the subtrees under those members are, so
+ * whether two branches collide is a matter of luck. RT tracks the left and
+ * right *contours* -- the silhouette of a subtree at every depth below it --
+ * and slides each subtree against its left neighbour until they are exactly
+ * `SIBLING_GAP` apart at their closest approach. Both of the properties this
+ * buys are asserted in `forces.test.ts`: no overlap, and no wasted width.
  *
- * Not to be confused with the `forces.ts` deleted in task 0058. That file held
- * the *tuning constants* for flow mode and a −1400 charge; this one builds the
- * forces themselves and deliberately keeps charge modest -- see `CHARGE`.
+ * Kept free of React and three on purpose: everything here is arithmetic over
+ * plain node objects, so it is testable without a canvas (CLAUDE.md names this
+ * file as the standing example).
  */
 
 /** The distance every edge wants to be, in world units. */
 export const LINK_DISTANCE = 90
 
-/** Gap between two consecutive layers along the spine. */
-const SPINE_SPACING = 120
+/** Gap between consecutive tree depths, along the process axis. */
+export const LEVEL_GAP = 120
 
-/** How far a forked layer's members sit off the spine's axis. */
-const BRANCH_RADIUS = 70
+/** Minimum gap between two subtrees packed side by side, across the tree. */
+export const SIBLING_GAP = 90
 
-/** Radius of the sphere a selected node's details sit on. */
-const SATELLITE_RADIUS = 55
+/** How far each derivation ring of the data DAG sits off the tree's plane. */
+export const DATA_LAYER_GAP = 110
+
+/** Radius of the ring a step's data neighbours are arranged on. */
+const RING_RADIUS = 55
 
 /**
- * `sphere`: every visible node on one shell, spread evenly over its surface.
+ * The radius a unit-`nodeVal` node is drawn at in 3D, in the same world units
+ * the gaps above are in.
  *
- * The project owner's proposal, 2026-08-07, and the arrangement in the
- * reference image: a hollow ball of nodes with the edges crossing the interior.
- *
- * Radius scales with the square root of the node count, so the surface area per
- * node -- and therefore the apparent density -- stays constant. A sphere of five
- * and a sphere of fifty look equally readable, which is what lets the same shape
- * serve a two-step process and a fifty-step one.
+ * It is stated here, next to the layout, because the two only mean anything
+ * relative to each other. `nodeRelSize` was 4 against a layout ~700 units
+ * wide, which is a node a few pixels across at the fitted camera -- around the
+ * ±4px probe `firstNode()` uses to establish that a node is genuinely
+ * clickable, and three Playwright specs were red because of it (task 0064).
+ * A radius quoted in the layout's own units is the only way to keep that
+ * relationship deliberate, so `GraphScene` derives `nodeRelSize` from this
+ * rather than carrying an unrelated constant of its own.
  */
-export function sphereRadius(count: number): number {
-  return Math.max(
-    LINK_DISTANCE,
-    LINK_DISTANCE * Math.sqrt(count / (4 * Math.PI)),
-  )
+export const NODE_RADIUS = 11
+
+/**
+ * `nodeRelSize` yielding `NODE_RADIUS` at `nodeVal` 1.
+ *
+ * `three-forcegraph` draws a node as `SphereGeometry(cbrt(val) * relSize)`, so
+ * `relSize` *is* the radius at unit value. (`GraphScene` used to state the
+ * relation as `cbrt(val * relSize / ((4/3) * PI))`, which is the formula for a
+ * sphere of that *volume* and is not what the library does -- harmless while
+ * `relSize` was 4 and only `layout().minSurfaceGap` read it, and off by a
+ * factor of 500 the moment the constant was made to mean world units.)
+ */
+export const NODE_REL_SIZE_3D = NODE_RADIUS
+
+/** How far apart consecutive parallel edges between one pair are bowed. */
+const CURVE_STEP = 0.15
+
+/**
+ * How much each edge should bow, by `edgeKey`.
+ *
+ * **Curvature only earns its place where two edges would otherwise be drawn on
+ * top of one another** (task 0060, the project owner's report). The scene used
+ * to bow every edge in 3D by a flat 0.12; in the gold graph no node pair carries
+ * more than one edge, so that curve separated nothing at all and spent its whole
+ * effect bending a spine whose entire job is to read as a straight sequence.
+ *
+ * So: zero for the only edge between its pair, and a fan for the ones that are
+ * not. The pair is *unordered* -- `a reads b` and `b writes a` overlap on
+ * screen exactly as much as two edges pointing the same way -- and the fan
+ * alternates sides so no member of it is left straight and hidden under the
+ * others.
+ */
+export function edgeCurvatures(edges: GraphEdge[]): Map<string, number> {
+  const pairs = new Map<string, GraphEdge[]>()
+  for (const edge of edges) {
+    const key = [edge.source, edge.target].sort().join("\u0000")
+    if (!pairs.has(key)) pairs.set(key, [])
+    pairs.get(key)?.push(edge)
+  }
+  const curvature = new Map<string, number>()
+  for (const group of pairs.values()) {
+    if (group.length === 1) {
+      curvature.set(edgeKey(group[0]), 0)
+      continue
+    }
+    group.forEach((edge, index) => {
+      const magnitude = CURVE_STEP * Math.ceil((index + 1) / 2)
+      curvature.set(edgeKey(edge), index % 2 ? -magnitude : magnitude)
+    })
+  }
+  return curvature
 }
 
 type LayoutNode = GraphNode & { x?: number; y?: number; z?: number }
 
-/**
- * Scatter nodes evenly over a sphere, as a fresh starting arrangement.
- *
- * Needed when the layout recipe changes: `useSceneGraph` reuses node objects by
- * id, so a new simulation would otherwise start from the previous recipe's
- * final positions and -- with a fast alpha decay -- settle almost exactly where
- * it began. Three recipes measured *identical* radial profiles before this
- * existed.
- *
- * Positions are **written, not deleted**. Deleting `x`/`y`/`z` lets
- * `three-forcegraph` read `undefined` while it rebuilds its link geometry, one
- * frame before d3 re-seeds them, and the whole scene fills with
- * `computeBoundingSphere(): Computed radius is NaN`.
- *
- * A Fibonacci sphere rather than random: it is deterministic, so a spec and a
- * screenshot see the same starting point, and it is far more evenly spread than
- * random sampling, so the simulation starts closer to a settled state.
- */
-export function seedPositions(
-  nodes: { x?: number; y?: number; z?: number }[],
-): void {
-  const count = nodes.length
-  // The radius at which `count` nodes sit about one link apart on the surface:
-  // 4*pi*r^2 = count * LINK_DISTANCE^2. Seeding far outside that (the first
-  // attempt used LINK_DISTANCE * sqrt(count), ~3.5x too big) leaves the layout
-  // still contracting when the cooldown expires -- `hubfan` measured every node
-  // frozen on the seed sphere, having never converged at all.
-  const radius = LINK_DISTANCE * Math.sqrt(count / (4 * Math.PI))
-  const golden = Math.PI * (1 + Math.sqrt(5))
-  nodes.forEach((node, index) => {
-    const phi = Math.acos(1 - (2 * (index + 0.5)) / count)
-    const theta = golden * index
-    node.x = radius * Math.sin(phi) * Math.cos(theta)
-    node.y = radius * Math.sin(phi) * Math.sin(theta)
-    node.z = radius * Math.cos(phi)
-    const velocities = node as Record<string, number>
-    velocities.vx = 0
-    velocities.vy = 0
-    velocities.vz = 0
-  })
+/** Where one tree position sits: which depth, and where across the tree. */
+export type TreePlace = { depth: number; offset: number }
+
+export type TreeLayout = {
+  places: Map<string, TreePlace>
+  /**
+   * Ids where the one-parent / no-cycle invariant is broken.
+   *
+   * Reported rather than raised, which is the line `validation.py` already
+   * holds: a partial graph mid-ingestion is normal (task 0038), and a view
+   * that throws on one would be useless exactly when it is most needed. What
+   * it may not do is *silently* mis-draw, so every breakage is named and the
+   * caller decides what to say about it.
+   */
+  violations: string[]
 }
 
 /**
- * `count` points spread as evenly as possible over a sphere.
- *
- * A Fibonacci lattice: each point is one golden-angle turn around the axis from
- * the last, while its height steps uniformly from pole to pole. The result has
- * no clumps, no seams and no preferred direction, and -- the property that
- * matters most here -- it is **ordered**: point `i` and point `i+1` are
- * neighbours along a single spiral that wraps the whole sphere. That spiral is
- * what lets a sequence be laid out on a sphere at all.
- *
- * `EPSILON` corrects the packing at the poles. The naive `z = 1 - 2i/count`
- * places its first and last points exactly *on* the poles, where the spiral's
- * neighbours crowd together and the even spacing visibly breaks down. Nudging
- * the endpoints inward fixes it, and the right nudge depends on `count` -- the
- * table is the standard one from the "evenly distributing points on a sphere"
- * derivation.
+ * The silhouette of a subtree: the leftmost and rightmost offset it occupies
+ * at each depth below its own root, in the subtree's own coordinates.
  */
-function polarEpsilon(count: number): number {
-  if (count >= 600_000) return 25
-  if (count >= 400_000) return 75
-  if (count >= 11_000) return 27
-  if (count >= 890) return 10
-  if (count >= 177) return 3.33
-  if (count >= 24) return 1.33
-  return 0.33
-}
+type Contour = { left: number[]; right: number[] }
 
-export function fibonacciLattice(
-  count: number,
-  radius: number,
-): { x: number; y: number; z: number }[] {
-  if (count === 1) return [{ x: 0, y: 0, z: 0 }]
-  const epsilon = polarEpsilon(count)
-  // The golden angle. Turning by this much each step is what makes consecutive
-  // points miss each other by the largest possible margin, for any count.
-  const goldenAngle = Math.PI * (1 + Math.sqrt(5))
-  const points: { x: number; y: number; z: number }[] = []
-  for (let index = 0; index < count; index += 1) {
-    const height = 1 - (2 * (index + epsilon)) / (count - 1 + 2 * epsilon)
-    const ring = Math.sqrt(Math.max(0, 1 - height * height))
-    const theta = goldenAngle * index
-    points.push({
-      x: radius * ring * Math.cos(theta),
-      y: radius * height,
-      z: radius * ring * Math.sin(theta),
-    })
+/** Merge `other`, shifted by `shift`, into `into`. Mutates `into`. */
+function absorb(into: Contour, other: Contour, shift: number): void {
+  for (let depth = 0; depth < other.left.length; depth += 1) {
+    const left = other.left[depth] + shift
+    const right = other.right[depth] + shift
+    if (depth < into.left.length) {
+      into.left[depth] = Math.min(into.left[depth], left)
+      into.right[depth] = Math.max(into.right[depth], right)
+    } else {
+      into.left.push(left)
+      into.right.push(right)
+    }
   }
-  return points
 }
 
 /**
- * How far along the process each node sits, as a `triggers` depth.
+ * How far `next` must slide right to clear `placed` everywhere they overlap.
+ *
+ * This is the whole of contour packing: the two silhouettes are compared depth
+ * by depth, and the largest violation over all shared depths is the shift. A
+ * fixed-radius fan asks only how many siblings there are, which is why it
+ * collides the moment one of them has a wide subtree under it.
+ */
+function packingShift(placed: Contour, next: Contour): number {
+  let shift = 0
+  const shared = Math.min(placed.right.length, next.left.length)
+  for (let depth = 0; depth < shared; depth += 1) {
+    shift = Math.max(
+      shift,
+      placed.right[depth] - next.left[depth] + SIBLING_GAP,
+    )
+  }
+  return shift
+}
+
+/**
+ * Lay the control-flow tree out in a plane (Reingold-Tilford).
+ *
+ * `then` edges only: they are the tree (docs/process-model.md §3). The result
+ * is one `TreePlace` per node -- every node, including those whose ancestry is
+ * broken, because a graph that fails the invariant must still draw.
+ *
+ * There is no topological sort here and no need for one. `treeDepths` used
+ * Kahn's algorithm because the old `triggers` edges formed a DAG; a tree's
+ * depth is just how far down it you are.
+ */
+export function treeLayout(nodes: GraphNode[], edges: GraphEdge[]): TreeLayout {
+  const present = new Set(nodes.map((node) => node.id))
+  const parent = new Map<string, string>()
+  const children = new Map<string, string[]>()
+  const violations: string[] = []
+
+  for (const edge of edges) {
+    if (edge.type !== "then") continue
+    if (!present.has(edge.source) || !present.has(edge.target)) continue
+    const existing = parent.get(edge.target)
+    if (existing !== undefined) {
+      // A second parent. The first one wins so the drawing is deterministic,
+      // and the breakage is reported rather than absorbed.
+      if (existing !== edge.source && !violations.includes(edge.target)) {
+        violations.push(edge.target)
+      }
+      continue
+    }
+    parent.set(edge.target, edge.source)
+    if (!children.has(edge.source)) children.set(edge.source, [])
+    children.get(edge.source)?.push(edge.target)
+  }
+
+  const places = new Map<string, TreePlace>()
+
+  /**
+   * Place `id`'s subtree in its own frame, with `id` at offset 0, and return
+   * the silhouette it occupies.
+   */
+  const walk = (id: string, depth: number): Contour => {
+    places.set(id, { depth, offset: 0 })
+    // A child that is already placed is a back-edge: the tree has a cycle in
+    // it, and following it would not terminate. Reported by the caller that
+    // broke the cycle open; here it is simply not descended into.
+    const kids = (children.get(id) ?? []).filter((kid) => !places.has(kid))
+    if (!kids.length) return { left: [0], right: [0] }
+
+    // The children's own silhouette, in their frame: depth 0 here is one
+    // level below `id`.
+    const below: Contour = { left: [], right: [] }
+    const shifts: number[] = []
+    for (const child of kids) {
+      const contour = walk(child, depth + 1)
+      const shift = shifts.length ? packingShift(below, contour) : 0
+      shifts.push(shift)
+      absorb(below, contour, shift)
+    }
+
+    // A parent is centred over its children: halfway between the first and
+    // the last, which is what makes a fork read as a fork rather than as a
+    // continuation with something hanging off it.
+    const centre = (shifts[0] + shifts[shifts.length - 1]) / 2
+    for (const [index, child] of kids.entries()) {
+      shiftSubtree(child, shifts[index] - centre)
+    }
+    return {
+      left: [0, ...below.left.map((value) => value - centre)],
+      right: [0, ...below.right.map((value) => value - centre)],
+    }
+  }
+
+  /** Slide a placed subtree sideways, root included. */
+  const shiftSubtree = (id: string, by: number) => {
+    if (by === 0) return
+    const stack = [id]
+    // A visited set, because a cycle's back-edge is still in `children`.
+    const moved = new Set<string>()
+    while (stack.length) {
+      const current = stack.pop() as string
+      if (moved.has(current)) continue
+      moved.add(current)
+      const place = places.get(current)
+      if (place) place.offset += by
+      stack.push(...(children.get(current) ?? []))
+    }
+  }
+
+  // Roots first, then anything left over. A node that is unreachable from any
+  // root sits on a cycle: it is broken out as a root of its own, in node order
+  // so the drawing is deterministic, and reported.
+  const forest: Contour[] = []
+  const shifts: number[] = []
+  const roots = nodes
+    .map((node) => node.id)
+    .filter((id) => !parent.has(id) || !present.has(parent.get(id) as string))
+  const accumulated: Contour = { left: [], right: [] }
+
+  const placeRoot = (id: string) => {
+    const contour = walk(id, 0)
+    const shift = forest.length ? packingShift(accumulated, contour) : 0
+    shiftSubtree(id, shift)
+    absorb(accumulated, contour, shift)
+    forest.push(contour)
+    shifts.push(shift)
+  }
+
+  for (const id of roots) placeRoot(id)
+  for (const node of nodes) {
+    if (places.has(node.id)) continue
+    if (!violations.includes(node.id)) violations.push(node.id)
+    placeRoot(node.id)
+  }
+
+  return { places, violations }
+}
+
+/**
+ * How far along the process each node sits, as a `then` depth.
  *
  * **This is the information the view was missing.** Every step was drawn at once
  * with nothing saying which came first, so a process -- a fundamentally
  * *sequential* thing -- read as an undifferentiated cloud. The order was already
  * in the data and simply never used.
  *
- * Nodes with no depth of their own -- `Role`, `System`, `DataObject`, `Policy`,
- * which are deliberately never `part_of` a process -- take the mean of their
- * neighbours', so a role lands beside the steps it owns. `Process` sits at -1,
- * before everything, on the rare views that still show it.
+ * Nodes with no depth of their own -- the DAG layer's `DataElement`, `Activity`,
+ * `Role` and `System`, which sit outside the tree entirely -- take the mean of
+ * their neighbours', so a role lands beside the positions it performs.
+ * `Process` sits at -1, before everything: it is the tree's root, and the rare
+ * views that show it want it ahead of its first step.
  */
-export function triggerDepths(
+export function treeDepths(
   nodes: GraphNode[],
   edges: GraphEdge[],
 ): Map<string, number> {
   const present = new Set(nodes.map((node) => node.id))
-  const triggers = edges.filter(
-    (edge) =>
-      edge.type === "triggers" &&
-      present.has(edge.source) &&
-      present.has(edge.target),
+  const inTree = new Set<string>()
+  for (const edge of edges) {
+    if (edge.type !== "then") continue
+    if (!present.has(edge.source) || !present.has(edge.target)) continue
+    inTree.add(edge.source)
+    inTree.add(edge.target)
+  }
+  const { places } = treeLayout(
+    nodes.filter((node) => inTree.has(node.id)),
+    edges,
   )
-
-  const incoming = new Map<string, number>()
-  const outgoing = new Map<string, string[]>()
-  for (const node of nodes) {
-    incoming.set(node.id, 0)
-    outgoing.set(node.id, [])
-  }
-  for (const edge of triggers) {
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1)
-    outgoing.get(edge.source)?.push(edge.target)
-  }
-
-  // Kahn's algorithm. Real process graphs contain cycles ("go back and redo the
-  // inspection"), and a cycle simply leaves those nodes undepthed here -- they
-  // fall through to the neighbour-average pass below rather than deadlocking,
-  // which is the behaviour a knowledge graph needs.
-  const depth = new Map<string, number>()
-  const queue = triggers.length
-    ? nodes
-        .filter(
-          (node) =>
-            incoming.get(node.id) === 0 &&
-            (outgoing.get(node.id)?.length ?? 0) > 0,
-        )
-        .map((node) => node.id)
-    : []
-  for (const id of queue) depth.set(id, 0)
-  while (queue.length) {
-    const id = queue.shift() as string
-    for (const next of outgoing.get(id) ?? []) {
-      const remaining = (incoming.get(next) ?? 0) - 1
-      incoming.set(next, remaining)
-      depth.set(next, Math.max(depth.get(next) ?? 0, (depth.get(id) ?? 0) + 1))
-      if (remaining === 0) queue.push(next)
-    }
-  }
 
   const adjacency = new Map<string, string[]>()
   for (const edge of edges) {
@@ -213,20 +330,20 @@ export function triggerDepths(
     adjacency.get(edge.target)?.push(edge.source)
   }
 
-  const maxDepth = Math.max(0, ...depth.values())
+  const maxDepth = Math.max(0, ...[...places.values()].map((p) => p.depth))
   const result = new Map<string, number>()
   for (const node of nodes) {
     if (node.type === "Process") {
       result.set(node.id, -1)
       continue
     }
-    const own = depth.get(node.id)
+    const own = places.get(node.id)
     if (own !== undefined) {
-      result.set(node.id, own)
+      result.set(node.id, own.depth)
       continue
     }
     const neighbours = (adjacency.get(node.id) ?? [])
-      .map((id) => depth.get(id))
+      .map((id) => places.get(id)?.depth)
       .filter((value): value is number => value !== undefined)
     result.set(
       node.id,
@@ -246,7 +363,7 @@ export function sequenceRanks(
   nodes: GraphNode[],
   edges: GraphEdge[],
 ): Map<string, number> {
-  const depths = triggerDepths(nodes, edges)
+  const depths = treeDepths(nodes, edges)
   const ordered = [...nodes].sort(
     (a, b) =>
       (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) ||
@@ -256,52 +373,52 @@ export function sequenceRanks(
   return new Map(ordered.map((node, index) => [node.id, index]))
 }
 
-/** A node's place on the linear spine: which layer, and where within it. */
-export type SpinePlace = {
-  /** Topological depth along `triggers`. The position *along* the line. */
-  depth: number
-  /** Which of this layer's members it is, and how many there are. */
-  index: number
-  size: number
-}
-
 /**
- * Group the spine into layers by `triggers` depth.
+ * How many hops off the tree each DAG node sits.
  *
- * The difference from `sequenceRanks`, which flattens everything to one total
- * order: a total order has to put the three branches after "Record inspection
- * decision" one after another, which says they happen in sequence. They do not
- * -- they are three alternative futures. Keeping the depth lets the layout place
- * the branch *across* the line instead of along it, so a fork looks like a fork.
- *
- * Nodes with no depth of their own take the rounded mean of their neighbours',
- * the same rule `sequenceRanks` uses, so an exception hanging off a step shares
- * that step's layer rather than inventing one past the end.
+ * One hop for a `DataElement` a step reads, two for the element *that* one is
+ * `derived_from`, three for the `System` the chain terminates at. That number
+ * is the node's ring, and the ring is what the third axis draws -- so depth on
+ * screen is depth into the data, literally.
  */
-export function spineLayers(
+export function dataRings(
   nodes: GraphNode[],
   edges: GraphEdge[],
-): Map<string, SpinePlace> {
-  const depths = triggerDepths(nodes, edges)
-  const ranks = sequenceRanks(nodes, edges)
-  const layers = new Map<number, string[]>()
-  for (const node of [...nodes].sort(
-    (a, b) => (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0),
-  )) {
-    // Round, so a shared node that borrowed a fractional mean depth joins a real
-    // layer instead of forming one of its own between two steps.
-    const depth = Math.round(depths.get(node.id) ?? 0)
-    if (!layers.has(depth)) layers.set(depth, [])
-    layers.get(depth)?.push(node.id)
+  treeIds: Set<string>,
+): Map<string, number> {
+  const present = new Set(nodes.map((node) => node.id))
+  const adjacency = new Map<string, string[]>()
+  for (const edge of edges) {
+    if (!present.has(edge.source) || !present.has(edge.target)) continue
+    if (!adjacency.has(edge.source)) adjacency.set(edge.source, [])
+    if (!adjacency.has(edge.target)) adjacency.set(edge.target, [])
+    adjacency.get(edge.source)?.push(edge.target)
+    adjacency.get(edge.target)?.push(edge.source)
   }
 
-  const places = new Map<string, SpinePlace>()
-  for (const [depth, members] of layers) {
-    members.forEach((id, index) => {
-      places.set(id, { depth, index, size: members.length })
-    })
+  const rings = new Map<string, number>()
+  let frontier = nodes.filter((node) => treeIds.has(node.id)).map((n) => n.id)
+  for (const id of frontier) rings.set(id, 0)
+  let ring = 1
+  while (frontier.length) {
+    const next: string[] = []
+    for (const id of frontier) {
+      for (const other of adjacency.get(id) ?? []) {
+        if (rings.has(other)) continue
+        rings.set(other, ring)
+        next.push(other)
+      }
+    }
+    frontier = next
+    ring += 1
   }
-  return places
+  // Anything the tree cannot reach at all still has to go somewhere: it is
+  // one ring past the furthest thing that can be reached.
+  const furthest = Math.max(1, ...rings.values())
+  for (const node of nodes) {
+    if (!rings.has(node.id)) rings.set(node.id, furthest + 1)
+  }
+  return rings
 }
 
 /**
@@ -317,116 +434,50 @@ export function spineLayers(
  * pin-reconciliation effect in `GraphScene` clears `fx` for every node not in
  * `pinnedIds` and would undo a pin set here on its next run.
  *
- * **The shape: a line that blooms.** (Task 0059, the project owner's call, after
- * a full sphere proved to have poor information density at this size.)
+ * The axes:
  *
- * - The **spine runs along one axis**, one layer per `triggers` depth. A line is
- *   read as a sequence instantly; a spiral on a sphere has to be decoded first,
- *   and at ten nodes there were never enough points for the shell to read as a
- *   surface at all.
- * - Where the process **branches**, the nodes sharing a depth fan out on a small
- *   circle *across* the line rather than queuing along it. The gold graph forks
- *   three ways after "Record inspection decision"; placing those one after
- *   another would say they happen in sequence, which is false.
- * - **Only the level below is spherical**: selecting a step arranges its details
- *   on a Fibonacci sphere centred on it. That is where a sphere earns its place
- *   -- an unordered set of attachments, where every direction is equivalent and
- *   the third dimension buys real room.
+ * - **x, along the process** -- one step per tree depth. A line is read as a
+ *   sequence instantly.
+ * - **y, across the tree** -- the Reingold-Tilford offset, so a fork is a fork
+ *   and siblings provably do not collide.
+ * - **z, into the data** -- zero for the whole tree, which is therefore a
+ *   plane, and one `DATA_LAYER_GAP` per derivation hop for everything hanging
+ *   off it.
  */
 export function layoutForces(
   nodes: GraphNode[],
   edges: GraphEdge[],
   options: { spineIds: Set<string>; anchors: Map<string, string> },
 ): Record<string, unknown> {
-  const spine = nodes.filter((node) => options.spineIds.has(node.id))
+  const tree = nodes.filter((node) => options.spineIds.has(node.id))
   const satellites = nodes.filter((node) => !options.spineIds.has(node.id))
-  const places = spineLayers(spine, edges)
+  const { places } = treeLayout(tree, edges)
   const position = new Map<string, { x: number; y: number; z: number }>()
 
-  const depths = [...new Set([...places.values()].map((p) => p.depth))].sort(
-    (a, b) => a - b,
-  )
-  const first = depths[0] ?? 0
-  const span = (depths[depths.length - 1] ?? 0) - first
+  const depths = [...places.values()].map((place) => place.depth)
+  const offsets = [...places.values()].map((place) => place.offset)
+  // Centred on the origin so the camera fit has nothing to correct for.
+  const midDepth = (Math.min(...depths) + Math.max(...depths)) / 2
+  const midOffset = (Math.min(...offsets) + Math.max(...offsets)) / 2
 
-  // **Angles are inherited, not assigned by index** (task 0059, the owner's
-  // report that "the last leaf nodes cross").
-  //
-  // Spacing a layer's members evenly by their position in the node list ignores
-  // which branch each one continues. The two exceptions ended up swapped --
-  // "Manual reship" placed above while its parent "Create replacement order" sat
-  // below -- so their edges crossed on the way out. Taking each node's angle
-  // from its `triggers` predecessors keeps a branch on the side it started, and
-  // sorting the layer by that angle before spacing preserves the relative order,
-  // which is what actually removes the crossings.
-  const predecessors = new Map<string, string[]>()
-  for (const edge of edges) {
-    if (edge.type !== "triggers") continue
-    if (!predecessors.has(edge.target)) predecessors.set(edge.target, [])
-    predecessors.get(edge.target)?.push(edge.source)
-  }
-
-  const angleOf = new Map<string, number>()
-  const byDepth = new Map<number, string[]>()
-  for (const [id, place] of places) {
-    if (!byDepth.has(place.depth)) byDepth.set(place.depth, [])
-    byDepth.get(place.depth)?.push(id)
-  }
-
-  for (const depth of depths) {
-    const members = (byDepth.get(depth) ?? []).slice()
-    if (members.length === 1) {
-      angleOf.set(members[0], 0)
-      continue
-    }
-    const preferred = new Map<string, number>()
-    members.forEach((id, index) => {
-      const parents = (predecessors.get(id) ?? [])
-        .map((parent) => angleOf.get(parent))
-        .filter((value): value is number => value !== undefined)
-      if (parents.length) {
-        // Circular mean: averaging 350 and 10 must give 0, not 180.
-        const x = parents.reduce((sum, a) => sum + Math.cos(a), 0)
-        const y = parents.reduce((sum, a) => sum + Math.sin(a), 0)
-        preferred.set(id, Math.atan2(y, x))
-      } else {
-        preferred.set(id, (2 * Math.PI * index) / members.length)
-      }
-    })
-    members.sort((a, b) => (preferred.get(a) ?? 0) - (preferred.get(b) ?? 0))
-    // Evenly spaced from the first member's preference, in the sorted order:
-    // even spacing keeps the layer readable, the order keeps edges untangled.
-    const start = preferred.get(members[0]) ?? 0
-    members.forEach((id, index) => {
-      angleOf.set(id, start + (2 * Math.PI * index) / members.length)
-    })
-  }
-
-  for (const node of spine) {
+  for (const node of tree) {
     const place = places.get(node.id)
     if (!place) continue
-    // Centred on the origin so the camera fit has nothing to correct for.
-    const along = (place.depth - first - span / 2) * SPINE_SPACING
-    if (place.size === 1) {
-      position.set(node.id, { x: along, y: 0, z: 0 })
-      continue
-    }
-    const angle = angleOf.get(node.id) ?? 0
-    const spread = BRANCH_RADIUS * Math.min(2, Math.sqrt(place.size / 2))
     position.set(node.id, {
-      x: along,
-      y: spread * Math.cos(angle),
-      z: spread * Math.sin(angle),
+      x: (place.depth - midDepth) * LEVEL_GAP,
+      y: place.offset - midOffset,
+      z: 0,
     })
   }
 
   if (satellites.length) {
+    const rings = dataRings(nodes, edges, options.spineIds)
     const groups = new Map<string, GraphNode[]>()
     for (const node of satellites) {
-      // The anchor is decided by `spineGraph`, which knows which step was
+      // The anchor is decided by `spineGraph`, which knows which position was
       // actually clicked. Deriving it here from "the first edge to a placed
-      // node" put a shared Role on top of an unrelated step, because `Warehouse`
-      // belongs to two steps and `Support` to three.
+      // node" put a shared Role on top of an unrelated step, because
+      // `Warehouse` belongs to two positions and `Support` to three.
       const ownerId = options.anchors.get(node.id)
       if (!ownerId || !position.has(ownerId)) continue
       if (!groups.has(ownerId)) groups.set(ownerId, [])
@@ -435,20 +486,30 @@ export function layoutForces(
     for (const [ownerId, group] of groups) {
       const centre = position.get(ownerId)
       if (!centre) continue
-      // Radius grows with the count so a step with twenty details is as legible
-      // as one with two -- the same constant-density rule the spine uses.
-      const radius = Math.max(
-        SATELLITE_RADIUS,
-        SATELLITE_RADIUS * Math.sqrt(group.length / 3),
-      )
-      const local = fibonacciLattice(group.length, radius)
-      group.forEach((node, index) => {
-        position.set(node.id, {
-          x: centre.x + local[index].x,
-          y: centre.y + local[index].y,
-          z: centre.z + local[index].z,
+      // One ring of the group per hop, each on its own plane parallel to the
+      // tree's. Within a ring the members are spread on a circle whose radius
+      // grows with the count, so a step with twenty details reads as well as
+      // one with two.
+      const byRing = new Map<number, GraphNode[]>()
+      for (const node of group) {
+        const ring = rings.get(node.id) ?? 1
+        if (!byRing.has(ring)) byRing.set(ring, [])
+        byRing.get(ring)?.push(node)
+      }
+      for (const [ring, members] of byRing) {
+        const radius = Math.max(
+          RING_RADIUS,
+          RING_RADIUS * Math.sqrt(members.length / 3),
+        )
+        members.forEach((node, index) => {
+          const angle = (2 * Math.PI * index) / members.length
+          position.set(node.id, {
+            x: centre.x + radius * Math.cos(angle),
+            y: centre.y + radius * Math.sin(angle),
+            z: -ring * DATA_LAYER_GAP,
+          })
         })
-      })
+      }
     }
   }
 

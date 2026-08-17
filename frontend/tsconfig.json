@@ -23,6 +23,7 @@
     }
   },
   "include": ["src", "tests", "playwright.config.ts"],
+  "exclude": ["src/**/*.test.ts"],
   "references": [
     {
       "path": "./tsconfig.node.json"

@@ -10,22 +10,44 @@ import { useEffect, useState } from "react"
  * style. Changing a token changes the graph; nothing else needs touching.
  */
 
-/** CSS custom property backing each `NodeType` in app/ariadne/schema.py. */
+/**
+ * CSS custom property backing each `NodeType` in app/ariadne/schema.py.
+ *
+ * Exactly the eight types of the tree-over-DAG model (docs/process-model.md
+ * §1) -- tree, then DAG, then provenance. A type missing here resolves to the
+ * `#888888` fallback below, which is a bug rather than a default.
+ */
 export const NODE_TYPE_VARS: Record<string, string> = {
   Process: "--graph-process",
-  ProcessStep: "--graph-process-step",
+  Step: "--graph-step",
   Decision: "--graph-decision",
+  DataElement: "--graph-data-element",
+  Activity: "--graph-activity",
   Role: "--graph-role",
   System: "--graph-system",
-  DataObject: "--graph-data-object",
-  Exception: "--graph-exception",
-  Policy: "--graph-policy",
   Evidence: "--graph-evidence",
+}
+
+/**
+ * CSS custom property backing each automation-readiness class
+ * (docs/process-model.md §6).
+ *
+ * Separate from `NODE_TYPE_VARS` because this is not a type: it is what the
+ * readiness computation *concludes* about a `DataElement`, and the difference
+ * between "a system holds this" and "a person holds this" is the entire
+ * question when deciding what can be automated.
+ */
+export const ELEMENT_CLASS_VARS: Record<string, string> = {
+  "system-backed": "--graph-system-backed",
+  "human-only": "--graph-human-only",
+  unsourced: "--graph-unsourced",
 }
 
 export type GraphPalette = {
   /** Node fill per `NodeType`, plus a fallback for unknown types. */
   node: Record<string, string>
+  /** Node fill per readiness class, for a decision's data dependencies. */
+  elementClass: Record<string, string>
   fallback: string
   edge: string
   dim: string
@@ -73,8 +95,13 @@ export function readPalette(): GraphPalette {
   for (const [type, variable] of Object.entries(NODE_TYPE_VARS)) {
     node[type] = read(variable, "#888888")
   }
+  const elementClass: Record<string, string> = {}
+  for (const [name, variable] of Object.entries(ELEMENT_CLASS_VARS)) {
+    elementClass[name] = read(variable, "#888888")
+  }
   return {
     node,
+    elementClass,
     fallback: read("--muted-foreground", "#888888"),
     edge: read("--graph-edge", "#888888"),
     dim: read("--graph-dim", "#cccccc"),
