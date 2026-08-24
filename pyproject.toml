@@ -1,2 +1,70 @@
+# Workspace root. The application dependency set lives in backend/pyproject.toml
+# -- this file is deliberately thin: workspace membership, the `agents` tooling
+# group, pytest paths, and the formatter conventions that keep subagent-authored
+# files stylistically identical.
 [tool.uv.workspace]
 members = ["backend"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+    "prek>=0.4.8,<1.0.0",
+    "zizmor>=1.25.2",
+]
+
+github-actions = [
+    "smokeshow >=0.5.0",
+]
+
+# Tooling for the agentic workflow (kanban board in scripts/kanban.py).
+agents = [
+    "pyyaml",
+    "textual",
+    "pytest",
+    "ruff",
+]
+
+# `agents` is a default group so plain `uv run pytest` at the root can run
+# tests/test_kanban.py, which imports textual via scripts/kanban.py.
+[tool.uv]
+default-groups = ["dev", "agents"]
+
+# The repo-root suite: kanban tooling today, plus the domain suite as it lands.
+# The template's own backend tests are *not* here -- they need a live Postgres
+# and the template's .env, and are run from backend/ via backend/scripts/test.sh.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Repo root on sys.path so tests/test_kanban.py can import scripts.kanban.
+# tests/ is deliberately *not* a package: backend/tests/ is one, and two
+# importable `tests` packages in one run collide.
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.typos.files]
+extend-exclude = [
+    "img/",
+    "uv.lock",
+    "bun.lock",
+    "backend/coverage/",
+    "backend/htmlcov/",
+    "backend/app/frontend/",
+    "frontend/dist/",
+    "frontend/public/assets/images/",
+]
+
+[tool.typos.default]
+extend-ignore-re = [
+    "@[a-zA-Z0-9](?:-?[a-zA-Z0-9])*",
+    "Bump certifi ",
+]
+
+[tool.typos.default.extend-identifiers]
+alls = "alls"

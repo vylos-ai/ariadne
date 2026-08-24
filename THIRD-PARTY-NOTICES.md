@@ -1,3 +1,11 @@
+# Third-party notices
+
+This repository was scaffolded from the Vylos FastAPI full-stack template,
+itself derived from `fastapi/full-stack-fastapi-template`, which is MIT
+licensed. That notice travels with any distribution of this code.
+
+---
+
 MIT License
 
 Copyright (c) 2019 Sebastián Ramírez
