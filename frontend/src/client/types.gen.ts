@@ -26,7 +26,6 @@ export type PrivateUserCreate = {
     email: string;
     password: string;
     full_name: string;
-    is_verified?: boolean;
 };
 
 export type Token = {

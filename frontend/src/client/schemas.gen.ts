@@ -114,11 +114,6 @@ export const PrivateUserCreateSchema = {
         full_name: {
             type: 'string',
             title: 'Full Name'
-        },
-        is_verified: {
-            type: 'boolean',
-            title: 'Is Verified',
-            default: false
         }
     },
     type: 'object',
