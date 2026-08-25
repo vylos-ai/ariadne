@@ -40,3 +40,18 @@ how leaks happen.
 - [ ] `uv run pytest && uv run ruff check . && uv run ruff format --check .` pass.
 
 ## Notes
+
+Two acceptance criteria were satisfied ahead of this task, during the repo
+cleanup that preceded connecting the GitHub remote:
+
+- The `Item` demo CRUD is **already deleted** — model, routes, `crud.create_item`,
+  the `User.items` relationship, the cascade in `delete_user`, backend tests,
+  `tests/utils/item.py`, the frontend `Items/` components, `PendingItems.tsx`,
+  the `/items` route and its sidebar entry, and `frontend/tests/items.spec.ts`.
+  Alembic revision `b7c1d4e90a12` drops the `item` table. Remaining `item`
+  matches under `backend/app` are the historical migrations that created it,
+  which are deliberately left intact; matches under `frontend/src` are shadcn
+  UI primitives (`FormItem`, `DropdownMenuItem`, …), unrelated to the demo CRUD.
+- `frontend/src/client/` has been regenerated via `bash scripts/generate-client.sh`.
+
+So this task starts from an empty slot: build `Engagement`, do not remove `Item`.
