@@ -1,7 +1,29 @@
+# Editors
 .vscode/*
 !.vscode/extensions.json
+
+# Local environment (real secrets) -- copy from .env.example
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage/
+
+# Node
 node_modules/
+
+# Playwright
 /test-results/
 /playwright-report/
 /blob-report/
 /playwright/.cache/
+
+# Generated at build time
+openapi.json
