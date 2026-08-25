@@ -85,7 +85,7 @@ When you start the Docker Compose stack, it uses `localhost` by default, with di
 
 When you deploy it to production (or staging), it will deploy each service in a different subdomain, like `api.example.com` for the backend and `dashboard.example.com` for the frontend.
 
-In the guide about [deployment](deployment.md) you can read about Traefik, the configured proxy. That's the component in charge of transmitting traffic to each service based on the subdomain.
+Traefik (see `compose.traefik.yml`) is the configured proxy, the component in charge of transmitting traffic to each service based on the subdomain.
 
 If you want to test that it's all working locally, you can edit the local `.env` file, and change:
 

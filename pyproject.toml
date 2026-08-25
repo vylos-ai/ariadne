@@ -10,11 +10,6 @@ dev = [
     "pytest",
     "ruff",
     "prek>=0.4.8,<1.0.0",
-    "zizmor>=1.25.2",
-]
-
-github-actions = [
-    "smokeshow >=0.5.0",
 ]
 
 # Tooling for the agentic workflow (kanban board in scripts/kanban.py).
@@ -50,7 +45,6 @@ line-ending = "lf"
 
 [tool.typos.files]
 extend-exclude = [
-    "img/",
     "uv.lock",
     "bun.lock",
     "backend/coverage/",
@@ -63,7 +57,6 @@ extend-exclude = [
 [tool.typos.default]
 extend-ignore-re = [
     "@[a-zA-Z0-9](?:-?[a-zA-Z0-9])*",
-    "Bump certifi ",
 ]
 
 [tool.typos.default.extend-identifiers]

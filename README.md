@@ -47,8 +47,8 @@ distribution), each filled in against a small fixed set of phases.
 
 - [`docs/plan.md`](./docs/plan.md) — authoritative design document
 - [`CLAUDE.md`](./CLAUDE.md) — project brief and engineering process
-- [`development.md`](./development.md) / [`deployment.md`](./deployment.md) —
-  stack guides inherited from the template
+- [`development.md`](./development.md) — local stack guide inherited from the
+  template
 
 ## Stack
 
